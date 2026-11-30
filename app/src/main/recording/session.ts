@@ -54,6 +54,17 @@ function windowNotFound(error: unknown): boolean {
   return (error instanceof RecorderError && error.code === 'window_not_found') || String(error).includes('window_not_found:')
 }
 
+/** The game monitor is now driven by another GPU; a restart creates DDA on that adapter, like a restart after window loss. */
+function ddaAdapterChanged(code: string, error: unknown): boolean {
+  return code === 'capture_failed' && String(error).includes('dda_adapter_changed:')
+}
+
+/** DDA cannot capture on this system (unsupported output, system-memory desktop) but WGC can; retrying DDA would fail the same way. */
+function ddaUnsupported(code: string, error: unknown): boolean {
+  const message = String(error)
+  return code === 'capture_failed' && (message.includes('0x887A0004') || message.includes('dda_unsupported:'))
+}
+
 interface ActiveSession {
   pid: number
   game: GameId
@@ -611,14 +622,15 @@ export class RecordingSessionService implements RecordingService {
         this.notice('warning', tr('Hook擷取無法使用，本次改用螢幕擷取（DDA）：{reason}', { reason: hookReason }))
         return this.begin(pid, builtin)
       }
-      if (capture === 'dda' && code === 'capture_failed' && String(error).includes('0x887A0004') && this.ddaFallbackPid !== pid && this.gamePid === pid) {
+      if (capture === 'dda' && ddaUnsupported(code, error) && this.ddaFallbackPid !== pid && this.gamePid === pid) {
         this.ddaFallbackPid = pid
         this.log(`dda fallback pid=${pid}`)
         this.notice('warning', tr('螢幕擷取（DDA）無法在此系統使用，本次改用視窗擷取（WGC）'))
         return this.begin(pid, builtin)
       }
-      if (windowNotFound(error)) {
-        // The game window is not there while the game starts or closes; retry until the watcher sees the process exit.
+      if (windowNotFound(error) || ddaAdapterChanged(code, error)) {
+        // The game window is not there while the game starts or closes, or it just moved to another GPU's monitor;
+        // retry until the watcher sees the process exit.
         this.log(`game window unavailable pid=${pid}: ${String(error)}`)
         this.idle()
         this.scheduleRestart()
@@ -754,7 +766,7 @@ export class RecordingSessionService implements RecordingService {
     const code = error instanceof RecorderError ? error.code : 'recorder_crashed'
     if (!finalized) return
     if (!this.running) return
-    if (windowNotFound(error)) {
+    if (windowNotFound(error) || ddaAdapterChanged(code, error)) {
       this.log(`game window lost pid=${session.pid}: ${error.message}`)
       this.idle()
       this.scheduleRestart()
@@ -770,7 +782,7 @@ export class RecordingSessionService implements RecordingService {
       }
       return
     }
-    if (session.capture === 'dda' && code === 'capture_failed' && error.message.includes('0x887A0004') && this.ddaFallbackPid !== session.pid) {
+    if (session.capture === 'dda' && ddaUnsupported(code, error) && this.ddaFallbackPid !== session.pid) {
       this.ddaFallbackPid = session.pid
       this.log(`dda fallback pid=${session.pid}`)
       this.notice('warning', tr('螢幕擷取（DDA）無法在此系統使用，本次改用視窗擷取（WGC）'))

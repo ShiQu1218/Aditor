@@ -475,16 +475,18 @@ impl Duplication {
             .into_iter()
             .find(|(_, m)| *m == monitor.0 as isize)
         else {
+            // `dda_adapter_changed:` tells the app to restart: the next start creates DDA on the adapter driving the monitor.
             bail!(
-                "capture_failed: The game monitor is not driven by the recording adapter; DDA cannot capture it (use window capture)"
+                "capture_failed: dda_adapter_changed: The game monitor is not driven by the recording adapter; DDA cannot capture it until capture restarts on that adapter"
             );
         };
         let dup = duplicate(&output, gpu, monitor)?;
         // SAFETY: dup was just created and is valid.
         let desc = unsafe { dup.GetDesc() };
         if desc.DesktopImageInSystemMemory.as_bool() {
+            // `dda_unsupported:` tells the app that every DDA retry fails the same way, so it switches to window capture.
             bail!(
-                "capture_failed: This display driver stores desktop images in system memory, which DDA does not support (use window capture)"
+                "capture_failed: dda_unsupported: This display driver stores desktop images in system memory, which DDA does not support (use window capture)"
             );
         }
         if rotation_unhandled(desc.Rotation) {
@@ -640,7 +642,7 @@ impl Tracker {
                     // DDA cannot duplicate an output owned by another adapter; rebuilding the whole GPU
                     // pipeline is out of scope, so stop cleanly instead of retrying forever.
                     bail!(
-                        "capture_failed: The game window moved to a monitor driven by a different graphics adapter (adapter {adapter}); DDA cannot continue on the original adapter. Restart with window capture to record across adapters. ({error:#})"
+                        "capture_failed: dda_adapter_changed: The game window moved to a monitor driven by a different graphics adapter (adapter {adapter}); DDA cannot continue on the original adapter; restart capture on the new adapter. ({error:#})"
                     );
                 }
                 let since = *self.failing_since.get_or_insert_with(|| {
