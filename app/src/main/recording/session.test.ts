@@ -332,7 +332,7 @@ describe('recording service state machine', () => {
     expect(afterNewPid[4]).toMatchObject({ pid: 5678, capture: 'dda' })
   })
 
-  it.each(['dda-unsupported', 'async-dda-unsupported'])('falls back from DDA to WGC once per PID on %s', async (mode) => {
+  it.each(['dda-unsupported', 'async-dda-unsupported', 'dda-system-memory'])('falls back from DDA to WGC once per PID on %s', async (mode) => {
     const value = rig(mode)
     value.settings.captureMethod = 'auto'
     value.deps.borderlessCapture = false
@@ -349,6 +349,20 @@ describe('recording service state machine', () => {
     value.pid = 5678
     await waitFor(() => commands(value, 'start').length === 5 && value.service.status().phase === 'recording')
     expect(commands(value, 'start').slice(3).map((start) => [start.pid, start.capture])).toEqual([[5678, 'dda'], [5678, 'wgc']])
+  })
+
+  it('restarts DDA quietly without switching to WGC when the game moves to another GPU monitor', async () => {
+    const value = rig()
+    value.deps.recorderCommand = fakeCommand('async-dda-adapter-moved', { FAKE_RECORDER_TRACE: value.trace,
+      FAKE_ADAPTER_MOVED: path.join(value.root, 'adapter-moved') })
+    value.settings.captureMethod = 'dda'
+    value.service = createRecordingService(value.deps)
+    value.service.start()
+    await waitFor(() => commands(value, 'start').length === 2 && value.service.status().phase === 'recording', 5000)
+    expect(commands(value, 'start').map((start) => start.capture)).toEqual(['dda', 'dda'])
+    const notices = vi.mocked(value.deps.notify).mock.calls.filter(([kind]) => kind === 'error' || kind === 'warning')
+    expect(notices).toEqual([])
+    expect(value.service.status().error).toBeNull()
   })
 
   it('uses the current setting when restarting recording for the same PID after switching from hook to WGC', async () => {

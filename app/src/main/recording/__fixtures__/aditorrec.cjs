@@ -63,6 +63,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'dda-unsupported' && req.capture === 'dda') {
       return send({ id: req.id, ok: false, code: 'capture_failed', message: 'Failed to create Desktop Duplication: unsupported (0x887A0004)' })
     }
+    if (mode === 'dda-system-memory' && req.capture === 'dda') {
+      return send({ id: req.id, ok: false, code: 'capture_failed', message: 'capture_failed: dda_unsupported: This display driver stores desktop images in system memory, which DDA does not support (use window capture)' })
+    }
     if (mode === 'hook-unavailable' && req.capture === 'hook') {
       return send({ id: req.id, ok: false, code: 'hook_unavailable', message: 'hook_unavailable: 注入逾時' })
     }
@@ -126,6 +129,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     }, 30)
     if (mode === 'async-dda-unsupported' && req.capture === 'dda') setTimeout(() => {
       send({ ev: 'error', code: 'capture_failed', message: 'Failed to create Desktop Duplication: unsupported (0x887A0004)' })
+      send({ ev: 'stopped', reason: 'error' })
+    }, 30)
+    // Only the first start reports the move; the restart runs on the adapter now driving the monitor.
+    if (mode === 'async-dda-adapter-moved' && req.capture === 'dda' && !fs.existsSync(process.env.FAKE_ADAPTER_MOVED)) setTimeout(() => {
+      fs.writeFileSync(process.env.FAKE_ADAPTER_MOVED, '')
+      send({ ev: 'error', code: 'capture_failed', message: 'capture_failed: dda_adapter_changed: The game window moved to a monitor driven by a different graphics adapter (adapter 0); DDA cannot continue on the original adapter; restart capture on the new adapter.' })
       send({ ev: 'stopped', reason: 'error' })
     }, 30)
     if (mode === 'async-hook-unavailable' && req.capture === 'hook') setTimeout(() => {
