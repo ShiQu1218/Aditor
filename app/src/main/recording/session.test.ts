@@ -68,23 +68,31 @@ describe('recording service state machine', () => {
     expect(fs.existsSync(path.join(start.session_dir, 'live-complete.json'))).toBe(false)
     expect(value.deps.addToLibrary).not.toHaveBeenCalled()
   })
-  it('retries transient directory locks when discarding an OBS session whose capture never started', async () => {
+  it('does not fail or block recording when a lock outlasts the retries while discarding an OBS session whose capture never started', async () => {
     const value = rig()
     value.settings.autoRecord = false
     value.settings.backend = 'obs'
     vi.spyOn(ObsRecording.prototype, 'start').mockResolvedValue(undefined)
     vi.spyOn(ObsRecording.prototype, 'stop').mockResolvedValue(true)
     vi.spyOn(ObsRecording.prototype, 'close').mockResolvedValue(undefined)
-    const rm = vi.spyOn(fs.promises, 'rm')
     value.service.start()
     expect(await value.service.startManual()).toBe(true)
     const [start] = commands(value, 'start')
+    const realRm = fs.promises.rm
+    // An antivirus or indexer keeps the work files open beyond Node's own retries.
+    vi.spyOn(fs.promises, 'rm').mockImplementation(async (target, options) => {
+      if (String(target).startsWith(start.session_dir)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      return realRm(target, options)
+    })
+    const report = vi.fn()
+    value.deps.onDiagnostic = report
     // Simulate capture never having started so finish takes the discard path.
     ;(value.service as any).active.captured = false
     await value.service.stopManual()
-    expect(rm).toHaveBeenCalledWith(start.session_dir, expect.objectContaining({ recursive: true, force: true, maxRetries: 5, retryDelay: 200 }))
-    expect(value.service.status().error?.code).not.toBe('finalize_failed')
-    expect(fs.existsSync(start.session_dir)).toBe(false)
+    expect(value.service.status().error).toBeNull()
+    expect(report).not.toHaveBeenCalled()
+    // Startup recovery finishes the removal instead of finalizing the leftovers.
+    expect(fs.existsSync(path.join(start.session_dir, 'cleanup.json'))).toBe(true)
   })
   it('reports polling and manual game query failures without forwarding command output or changing the rejection', async () => {
     const value = rig()
