@@ -107,13 +107,17 @@ thread_local! {
 pub struct Recorder;
 struct Running {
     active: Arc<AtomicBool>,
+    /// Set once the worker has emitted its failure as an error event.
+    reported: Arc<AtomicBool>,
     stop: Sender<()>,
     worker: JoinHandle<Result<(), BackendError>>,
 }
 
 impl Running {
     fn stop(self) -> Result<(), BackendError> {
-        let was_active = self.active.load(Ordering::Acquire);
+        // A failure already sent as an error event is not returned again by a stop that follows it.
+        let was_active =
+            self.active.load(Ordering::Acquire) && !self.reported.load(Ordering::Acquire);
         let _ = self.stop.send(());
         let result = self
             .worker
@@ -131,6 +135,7 @@ impl Running {
 
 struct WorkerGuard {
     active: Arc<AtomicBool>,
+    reported: Arc<AtomicBool>,
     events: EventSink,
     announced: bool,
     failure: Option<ErrorCode>,
@@ -144,6 +149,7 @@ impl WorkerGuard {
                 code: error.0,
                 message: error.1.clone(),
             });
+            self.reported.store(true, Ordering::Release);
         }
     }
 
@@ -230,11 +236,14 @@ impl Backend for Recorder {
             let (ready, initialized) = mpsc::sync_channel(1);
             let active = Arc::new(AtomicBool::new(true));
             let worker_active = active.clone();
+            let reported = Arc::new(AtomicBool::new(false));
+            let worker_reported = reported.clone();
             let worker = thread::Builder::new()
                 .name("aditorrec-session".into())
                 .spawn(move || {
                     let mut guard = WorkerGuard {
                         active: worker_active,
+                        reported: worker_reported,
                         events: events.clone(),
                         announced: false,
                         failure: None,
@@ -263,6 +272,7 @@ impl Backend for Recorder {
                 Ok(Ok(())) => {
                     *running = Some(Running {
                         active,
+                        reported,
                         stop,
                         worker,
                     });
@@ -997,6 +1007,11 @@ fn failure(default: ErrorCode, error: impl std::fmt::Display) -> BackendError {
         ErrorCode::WindowNotFound
     } else if message.contains("hook_unavailable:") {
         ErrorCode::HookUnavailable
+    } else if message.contains("dda_adapter_changed:") {
+        // Checked first: an adapter switch wraps the reopen error, and the restart re-probes DDA on the new adapter.
+        ErrorCode::DdaAdapterChanged
+    } else if message.contains("dda_unsupported:") {
+        ErrorCode::DdaUnsupported
     } else if message.contains("disk_full:") {
         ErrorCode::DiskFull
     } else {
@@ -1489,6 +1504,7 @@ mod tests {
         let output = Output::default();
         let guard = WorkerGuard {
             active: active.clone(),
+            reported: Default::default(),
             events: output.sink(),
             announced: true,
             failure: None,
@@ -1518,6 +1534,7 @@ mod tests {
             let output = Output::default();
             let mut guard = WorkerGuard {
                 active: active.clone(),
+                reported: Default::default(),
                 events: output.sink(),
                 announced: true,
                 failure: None,
@@ -1534,6 +1551,7 @@ mod tests {
             RUNNING.with_borrow_mut(|running| {
                 *running = Some(Running {
                     active,
+                    reported: Default::default(),
                     stop,
                     worker,
                 })
@@ -1550,11 +1568,54 @@ mod tests {
     }
 
     #[test]
+    fn stop_during_cleanup_after_an_emitted_failure_does_not_return_it_again() {
+        let active = Arc::new(AtomicBool::new(true));
+        let reported = Arc::new(AtomicBool::new(false));
+        let output = Output::default();
+        let mut guard = WorkerGuard {
+            active: active.clone(),
+            reported: reported.clone(),
+            events: output.sink(),
+            announced: true,
+            failure: None,
+        };
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (emitted, observed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let error = (ErrorCode::CaptureFailed, "Test capture failure".into());
+            guard.report_error(&error);
+            emitted.send(()).unwrap();
+            // Cleanup is still running when the app's stop arrives.
+            let _ = stopped.recv();
+            let result = Err(error);
+            guard.complete(&result);
+            result
+        });
+        observed.recv_timeout(Duration::from_secs(2)).unwrap();
+        RUNNING.with_borrow_mut(|running| {
+            *running = Some(Running {
+                active,
+                reported,
+                stop,
+                worker,
+            })
+        });
+        let mut recorder = Recorder;
+        assert!(recorder.is_running());
+        assert!(recorder.stop().is_ok());
+        let events = output.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["code"], "capture_failed");
+        assert_eq!(events[1], json!({"ev": "stopped", "reason": "capture_failed"}));
+    }
+
+    #[test]
     fn worker_guard_does_not_announce_stop_when_initialization_failed() {
         let active = Arc::new(AtomicBool::new(true));
         let output = Output::default();
         drop(WorkerGuard {
             active: active.clone(),
+            reported: Default::default(),
             events: output.sink(),
             announced: false,
             failure: None,
@@ -1569,6 +1630,7 @@ mod tests {
         let output = Output::default();
         let mut guard = WorkerGuard {
             active: active.clone(),
+            reported: Default::default(),
             events: output.sink(),
             announced: true,
             failure: None,
@@ -1608,6 +1670,7 @@ mod tests {
         let output = Output::default();
         let mut guard = WorkerGuard {
             active: active.clone(),
+            reported: Default::default(),
             events: output.sink(),
             announced: true,
             failure: None,
@@ -1668,6 +1731,18 @@ mod tests {
         assert_eq!(
             failure(ErrorCode::CaptureFailed, "hook_unavailable: 測試").0,
             ErrorCode::HookUnavailable
+        );
+        assert_eq!(
+            failure(ErrorCode::CaptureFailed, "capture_failed: dda_unsupported: 測試").0,
+            ErrorCode::DdaUnsupported
+        );
+        assert_eq!(
+            failure(ErrorCode::CaptureFailed, "capture_failed: dda_adapter_changed: 測試").0,
+            ErrorCode::DdaAdapterChanged
+        );
+        assert_eq!(
+            failure(ErrorCode::CaptureFailed, "capture_failed: dda_adapter_changed: moved (capture_failed: dda_unsupported: inner)").0,
+            ErrorCode::DdaAdapterChanged
         );
         assert_eq!(
             failure(ErrorCode::EncodeFailed, "no_hw_encoder: 測試").0,

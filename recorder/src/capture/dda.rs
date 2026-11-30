@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST,
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_NOT_FOUND,
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -555,8 +555,14 @@ fn duplicate(output: &IDXGIOutput, gpu: &Gpu, monitor: HMONITOR) -> Result<IDXGI
         .cast()
         .context("capture_failed: Desktop Duplication is not supported by the system")?;
     // SAFETY: The device belongs to this output adapter.
-    unsafe { output1.DuplicateOutput(&gpu.device) }
-        .context("capture_failed: Failed to create Desktop Duplication")
+    unsafe { output1.DuplicateOutput(&gpu.device) }.map_err(|error| {
+        let context = if error.code() == DXGI_ERROR_UNSUPPORTED {
+            "capture_failed: dda_unsupported: Desktop Duplication is not supported for this display"
+        } else {
+            "capture_failed: Failed to create Desktop Duplication"
+        };
+        anyhow::Error::new(error).context(context)
+    })
 }
 
 /// Capture tracking state: the current window, monitor, and duplication.

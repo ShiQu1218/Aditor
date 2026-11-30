@@ -341,6 +341,9 @@ describe('child diagnostics', () => {
     initializeTelemetry(true)
     reportChildDiagnostic({ component: 'rust-recorder', code: 'disk_full', message: 'Disk full' })
     reportChildDiagnostic({ component: 'rust-engine', code: 'cancelled', message: 'Cancelled' })
+    // Handled by switching to WGC or restarting DDA on the new adapter.
+    reportChildDiagnostic({ component: 'rust-recorder', code: 'dda_unsupported', message: 'DDA unsupported' })
+    reportChildDiagnostic({ component: 'rust-recorder', code: 'dda_adapter_changed', message: 'Adapter changed' })
     expect(fake.captureEvent).not.toHaveBeenCalled()
 
     expect(reportChildDiagnostic(diagnostic())).toBe('test-event')

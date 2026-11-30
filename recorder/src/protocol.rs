@@ -168,6 +168,10 @@ pub enum ErrorCode {
     NoHwEncoder,
     WindowNotFound,
     HookUnavailable,
+    /// DDA cannot capture on this system; window capture can.
+    DdaUnsupported,
+    /// The game monitor is now driven by another GPU; restarting creates DDA on that adapter.
+    DdaAdapterChanged,
     CaptureFailed,
     EncodeFailed,
     AudioFailed,
@@ -183,6 +187,8 @@ impl ErrorCode {
             Self::NoHwEncoder => "no_hw_encoder",
             Self::WindowNotFound => "window_not_found",
             Self::HookUnavailable => "hook_unavailable",
+            Self::DdaUnsupported => "dda_unsupported",
+            Self::DdaAdapterChanged => "dda_adapter_changed",
             Self::CaptureFailed => "capture_failed",
             Self::EncodeFailed => "encode_failed",
             Self::AudioFailed => "audio_failed",
@@ -218,6 +224,8 @@ mod tests {
             ErrorCode::NoHwEncoder,
             ErrorCode::WindowNotFound,
             ErrorCode::HookUnavailable,
+            ErrorCode::DdaUnsupported,
+            ErrorCode::DdaAdapterChanged,
             ErrorCode::CaptureFailed,
             ErrorCode::EncodeFailed,
             ErrorCode::AudioFailed,
