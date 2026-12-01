@@ -27,9 +27,9 @@ it('waits in the lobby in per-match mode and records only after a match starts',
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
-async function rig() {
+async function rig(names = [1, 2, 3].map((n) => `OBS_${n}.mkv`)) {
   const root = tempRoot(); cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }))
-  const files = [1, 2, 3].map((n) => path.join(root, `OBS_${n}.mkv`))
+  const files = names.map((name) => path.join(root, name))
   for (const file of files) fs.writeFileSync(file, '測試影片')
   const server = await fakeObs({ outputPaths: files, duration: 0 }); cleanup.push(server.close)
   const deps = makeDeps(root)
@@ -143,6 +143,72 @@ it('recovers a per-match session that was not added to the library after stop an
   expect(failed).not.toHaveBeenCalled()
   expect(r.deps.addToLibrary).toHaveBeenCalledTimes(1)
   expect(fs.readFileSync(r.files[0], 'utf8')).toBe('測試影片')
+})
+
+it('skips a match recorded in a container the library cannot import and still imports later matches and finalizes', async () => {
+  const r = await rig(['OBS_1.flv', 'OBS_2.mkv'])
+  r.deps.onDiagnostic = vi.fn()
+  for (const n of [0, 1]) {
+    r.event('match_start'); await waitFor(() => r.service.status().obsRecording === true)
+    r.event('match_end', (Date.now() - r.active.obs.meta.captureStartedAt) / 1000)
+    await waitFor(() => r.server.calls.filter((c) => c === 'StopRecord').length === n + 1)
+    await waitFor(() => r.service.status().obsRecording === false)
+  }
+  await waitFor(() => (r.deps.addToLibrary as any).mock.calls.length === 1)
+  await r.active.cuts
+  await r.service.stopManual()
+  expect(r.deps.addToLibrary).toHaveBeenCalledExactlyOnceWith([r.files[1]])
+  expect(r.deps.notify).toHaveBeenCalledWith('warning', 'OBS 逐局影片不是可讀取的本機檔案，已略過此局；請在 OBS 主機確認並手動匯入')
+  expect(r.deps.onDiagnostic).not.toHaveBeenCalled()
+  expect(r.service.status().phase).toBe('idle')
+  expect(fs.existsSync(r.active.dir)).toBe(false)
+  expect(fs.readFileSync(r.files[0], 'utf8')).toBe('測試影片')
+})
+it.each(['unsupported', 'deleted', 'deleted while settling'] as const)('recovery skips a per-match output that can never be imported (%s) instead of failing every startup', async (kind) => {
+  const r = await rig()
+  await r.service.stopManual()
+  ;(r.deps.notify as any).mockClear()
+  const dir = path.join(r.root, 'videos', '.sessions', 'recover-unavailable')
+  fs.mkdirSync(dir, { recursive: true })
+  const lost = kind === 'unsupported' ? path.join(r.root, 'OBS_lost.ts') : r.files[0]
+  if (kind === 'unsupported') fs.writeFileSync(lost, '測試影片')
+  if (kind === 'deleted') fs.unlinkSync(lost)
+  if (kind === 'deleted while settling') r.deps.probeVideo = async (file) => { if (file === lost) fs.rmSync(file, { force: true }); return { duration: 2 } }
+  await writeJson(path.join(dir, 'recording.json'), { backend: 'obs', mode: 'match', startedAt: 1000, postAnalysis: 'afterExit' })
+  await writeJson(path.join(dir, 'obs.json'), { captureStartedAt: 1000, recordStartedAt: 2000, adopted: false })
+  const match = (index: number, outputPath: string) => ({ index, recordStartedAt: 2000, outputPath, stopped: true, liveCached: false, liveTrusted: false, analysisQueued: false })
+  await writeJson(path.join(dir, 'obs-matches.json'), [match(1, lost), match(2, r.files[1])])
+  const failed = vi.fn()
+  await recoverSessions(r.deps, vi.fn(), failed)
+  expect(failed).not.toHaveBeenCalled()
+  expect(r.deps.addToLibrary).toHaveBeenCalledExactlyOnceWith([r.files[1]])
+  expect(r.deps.notify).toHaveBeenCalledWith('warning', kind === 'unsupported'
+    ? 'OBS 逐局影片不是可讀取的本機檔案，已略過此局；請在 OBS 主機確認並手動匯入' : 'OBS 逐局影片已不存在，已略過此局')
+  expect(fs.existsSync(dir)).toBe(false)
+})
+it('keeps a per-match job whose output folder is offline so a later recovery can import it', async () => {
+  const r = await rig()
+  await r.service.stopManual()
+  const folder = path.join(r.root, 'obs')
+  fs.mkdirSync(folder)
+  const source = path.join(folder, 'OBS_offline.mkv')
+  fs.writeFileSync(source, '測試影片')
+  const dir = path.join(r.root, 'videos', '.sessions', 'recover-offline')
+  fs.mkdirSync(dir, { recursive: true })
+  await writeJson(path.join(dir, 'recording.json'), { backend: 'obs', mode: 'match', startedAt: 1000, postAnalysis: 'afterExit' })
+  await writeJson(path.join(dir, 'obs.json'), { captureStartedAt: 1000, recordStartedAt: 2000, adopted: false })
+  await writeJson(path.join(dir, 'obs-matches.json'), [{ index: 1, recordStartedAt: 2000, outputPath: source, stopped: true, liveCached: false, liveTrusted: false, analysisQueued: false }])
+  fs.renameSync(folder, folder + '.offline')
+  const failed = vi.fn()
+  await recoverSessions(r.deps, vi.fn(), failed)
+  expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'OBS 逐局影片暫時無法讀取，已保留工作供下次補收尾' }))
+  expect(fs.existsSync(dir)).toBe(true)
+  fs.renameSync(folder + '.offline', folder)
+  failed.mockClear()
+  await recoverSessions(r.deps, vi.fn(), failed)
+  expect(failed).not.toHaveBeenCalled()
+  expect(r.deps.addToLibrary).toHaveBeenCalledWith([source])
+  expect(fs.existsSync(dir)).toBe(false)
 })
 
 it.each([false, true])('afterExit queues analysis and updates the cache based on final confidence: %s', async (trusted) => {
