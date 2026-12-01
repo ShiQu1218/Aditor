@@ -158,7 +158,8 @@ it('skips a match recorded in a container the library cannot import and still im
   await r.active.cuts
   await r.service.stopManual()
   expect(r.deps.addToLibrary).toHaveBeenCalledExactlyOnceWith([r.files[1]])
-  expect(r.deps.notify).toHaveBeenCalledWith('warning', 'OBS 逐局影片不是可讀取的本機檔案，已略過此局；請在 OBS 主機確認並手動匯入')
+  // Persisted as unavailable, so the stop-time finalization does not warn again.
+  expect((r.deps.notify as any).mock.calls.filter(([, message]: string[]) => message.includes('已略過此局'))).toHaveLength(1)
   expect(r.deps.onDiagnostic).not.toHaveBeenCalled()
   expect(r.service.status().phase).toBe('idle')
   expect(fs.existsSync(r.active.dir)).toBe(false)
@@ -177,12 +178,13 @@ it.each(['unsupported', 'deleted', 'deleted while settling'] as const)('recovery
   await writeJson(path.join(dir, 'recording.json'), { backend: 'obs', mode: 'match', startedAt: 1000, postAnalysis: 'afterExit' })
   await writeJson(path.join(dir, 'obs.json'), { captureStartedAt: 1000, recordStartedAt: 2000, adopted: false })
   const match = (index: number, outputPath: string) => ({ index, recordStartedAt: 2000, outputPath, stopped: true, liveCached: false, liveTrusted: false, analysisQueued: false })
-  await writeJson(path.join(dir, 'obs-matches.json'), [match(1, lost), match(2, r.files[1])])
+  // A match skipped by an earlier run is not reported again.
+  await writeJson(path.join(dir, 'obs-matches.json'), [{ ...match(0, path.join(r.root, 'gone.flv')), unavailable: true }, match(1, lost), match(2, r.files[1])])
   const failed = vi.fn()
   await recoverSessions(r.deps, vi.fn(), failed)
   expect(failed).not.toHaveBeenCalled()
   expect(r.deps.addToLibrary).toHaveBeenCalledExactlyOnceWith([r.files[1]])
-  expect(r.deps.notify).toHaveBeenCalledWith('warning', kind === 'unsupported'
+  expect(r.deps.notify).toHaveBeenCalledExactlyOnceWith('warning', kind === 'unsupported'
     ? 'OBS 逐局影片不是可讀取的本機檔案，已略過此局；請在 OBS 主機確認並手動匯入' : 'OBS 逐局影片已不存在，已略過此局')
   expect(fs.existsSync(dir)).toBe(false)
 })
