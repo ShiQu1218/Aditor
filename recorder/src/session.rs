@@ -40,7 +40,10 @@ use windows::{
         Foundation::{FILETIME, SYSTEMTIME},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
-            Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
+            Threading::{
+                GetCurrentProcess, GetCurrentThread, SetPriorityClass, SetThreadPriority,
+                BELOW_NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST,
+            },
             Time::FileTimeToSystemTime,
         },
     },
@@ -50,6 +53,17 @@ const DISK_RESERVE: u64 = 1024 * 1024 * 1024;
 const STATS_INTERVAL: Duration = Duration::from_secs(5);
 const ENCODER_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const AUTO_GPU: &str = "auto";
+
+/// Recording work runs below normal so it never takes CPU from the game. Only a recording lowers it: the game
+/// detection process (`processes` only) must keep normal priority, or a game saturating the CPU starves its replies.
+fn yield_to_game() {
+    // SAFETY: Adjusts the scheduling priority of this process only; it does not open the game or any other process.
+    if let Err(error) =
+        unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) }
+    {
+        eprintln!("Failed to set recorder process priority: {error}");
+    }
+}
 
 #[derive(Debug, PartialEq)]
 enum StallAction {
@@ -221,6 +235,7 @@ impl Backend for Recorder {
         }
     }
     fn start(&mut self, args: StartArgs, events: EventSink) -> Result<(), BackendError> {
+        yield_to_game();
         RUNNING.with_borrow_mut(|running| {
             if running
                 .as_ref()

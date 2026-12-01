@@ -229,22 +229,28 @@ describe('aditorrec JSON-lines client', () => {
     expect(onDiagnostic).not.toHaveBeenCalled()
 
     // A warm recorder that stops answering times out on the short processes budget.
-    const warmClient = new AditorrecClient(fakeCommand('processes-timeout-after-first'))
+    const warmDiagnostic = vi.fn()
+    const warmClient = new AditorrecClient(fakeCommand('processes-timeout-after-first'), warmDiagnostic)
     clients.push(warmClient)
     await expect(warmClient.processes(['r5apex'])).resolves.toEqual([])
     vi.useFakeTimers()
     const warm = warmClient.processes(['r5apex']).catch((error) => error)
     await vi.advanceTimersByTimeAsync(PROCESSES_TIMEOUT_MS)
     expect(await warm).toMatchObject({ code: 'recorder_timeout' })
+    // A recorder that answered before and then stalled is told apart from one that never got running.
+    expect(warmDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ code: 'recorder_timeout', tags: expect.objectContaining({ first_reply: 'received' }) }))
 
     // The first command after a launch also waits for process startup, so it gets the launch budget.
-    const coldClient = client('processes-timeout')
+    const coldDiagnostic = vi.fn()
+    const coldClient = new AditorrecClient(fakeCommand('processes-timeout'), coldDiagnostic)
+    clients.push(coldClient)
     let settled = false
     const cold = coldClient.processes(['r5apex']).catch((error) => error).finally(() => { settled = true })
     await vi.advanceTimersByTimeAsync(PROCESSES_TIMEOUT_MS)
     expect(settled).toBe(false)
     await vi.advanceTimersByTimeAsync(LAUNCH_TIMEOUT_MS - PROCESSES_TIMEOUT_MS)
     expect(await cold).toMatchObject({ code: 'recorder_timeout' })
+    expect(coldDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ code: 'recorder_timeout', tags: expect.objectContaining({ first_reply: 'pending' }) }))
   })
 })
 

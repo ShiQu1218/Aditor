@@ -200,7 +200,9 @@ export class AditorrecClient extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        reject(this.error('recorder_timeout', tr('等待錄影指令 {cmd} 回覆逾時', { cmd }), {}, `Timed out waiting for recorder command ${cmd}`))
+        // Separates a recorder that never got running (launch, DLL loading) from one that answered before and then stalled.
+        reject(this.error('recorder_timeout', tr('等待錄影指令 {cmd} 回覆逾時', { cmd }), { first_reply: this.replied ? 'received' : 'pending' },
+          `Timed out waiting for recorder command ${cmd}`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       proc.stdin.write(line, (error) => {
