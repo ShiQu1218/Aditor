@@ -21,7 +21,8 @@ use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDevice,
     IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE,
+    DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
@@ -468,6 +469,15 @@ impl EndpointStream {
                 anyhow::anyhow!("Specified audio device not found: {error}")
             }
         })?;
+        // GetDevice also returns unplugged or disabled endpoints, whose Activate fails with AUDCLNT_E_DEVICE_INVALIDATED;
+        // that is a missing device, not a lost capture. The default endpoint is always active.
+        if id != "default" {
+            // SAFETY: device is a valid COM interface.
+            let state = unsafe { device.GetState() }.context("Failed to read audio device state")?;
+            if let Some(error) = inactive_device_error(state) {
+                bail!(error);
+            }
+        }
         // SAFETY: Activate the valid device's audio interface on this thread.
         let client: IAudioClient =
             unsafe { device.Activate(CLSCTX_ALL, None) }.context("Failed to activate audio device")?;
@@ -609,6 +619,21 @@ impl Drop for EndpointStream {
         // SAFETY: Interfaces are released on the same COM thread; release the event and apartment after Stop.
         let _ = unsafe { self.client.Stop() };
     }
+}
+
+/// The `audio_device_missing:` error for an endpoint that exists but cannot be opened, or None when it is active.
+fn inactive_device_error(state: DEVICE_STATE) -> Option<String> {
+    let reason = match state {
+        DEVICE_STATE_ACTIVE => return None,
+        DEVICE_STATE_DISABLED => "disabled",
+        DEVICE_STATE_UNPLUGGED => "unplugged",
+        DEVICE_STATE_NOTPRESENT => "not present",
+        _ => "inactive",
+    };
+    Some(format!(
+        "audio_device_missing: Specified audio device is {reason} (state {})",
+        state.0
+    ))
 }
 
 fn read_format(raw: &TaskMem<WAVEFORMATEX>) -> Result<Format> {
@@ -1313,6 +1338,18 @@ mod tests {
             .contains("Microphone"));
         let missing = anyhow::anyhow!("audio_device_missing: Specified audio device not found");
         assert_eq!(source_lost_warning(true, &missing).code, "audio_device_missing");
+    }
+
+    #[test]
+    fn inactive_selected_device_is_reported_missing_not_lost() {
+        assert_eq!(inactive_device_error(DEVICE_STATE_ACTIVE), None);
+        for state in [DEVICE_STATE_DISABLED, DEVICE_STATE_UNPLUGGED, DEVICE_STATE_NOTPRESENT] {
+            let error = anyhow::anyhow!(inactive_device_error(state).unwrap());
+            assert_eq!(source_lost_warning(false, &error).code, "audio_device_missing");
+        }
+        assert!(inactive_device_error(DEVICE_STATE_UNPLUGGED)
+            .unwrap()
+            .contains("unplugged"));
     }
 
     struct Collect(Arc<Mutex<Vec<Vec<f32>>>>);

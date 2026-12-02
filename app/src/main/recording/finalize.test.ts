@@ -65,6 +65,7 @@ describe('recording index and safety boundaries', () => {
   it.each([undefined, '', '{"seq":1'])('preserves unindexed segments when the index is missing, empty, or interrupted: %s', async (index) => {
     const base = root(); const dir = sessionDir(base); const deps = makeDeps(base)
     if (index !== undefined) fs.writeFileSync(path.join(dir, 'index.jsonl'), index)
+    fs.writeFileSync(path.join(dir, 'init.mp4'), 'header')
     const segment = path.join(dir, 'seg_000001.m4s')
     fs.writeFileSync(segment, 'recoverable footage')
     await expect(finalizeSession(dir, deps)).rejects.toThrow('已保留工作')
@@ -80,6 +81,16 @@ describe('recording index and safety boundaries', () => {
     fs.writeFileSync(path.join(dir, 'seg_000001.m4s'), 'footage')
     await expect(finalizeSession(dir, deps)).rejects.toMatchObject({ code: 'MATCH_SEGMENTS_MISSING' })
     expect(fs.existsSync(path.join(dir, 'seg_000001.m4s'))).toBe(true)
+  })
+
+  it.each(['recording.json', 'init.mp4'])('removes the leftover of an interrupted pre-sentinel removal that lost %s', async (lost) => {
+    const base = root(); const dir = sessionDir(base); const deps = { ...makeDeps(base), addToLibrary: vi.fn() }
+    fs.writeFileSync(path.join(dir, 'init.mp4'), 'header')
+    fs.writeFileSync(path.join(dir, 'seg_000003.m4s'), 'segment held open during the old recursive removal')
+    fs.rmSync(path.join(dir, lost))
+    expect(await finalizeSession(dir, deps)).toEqual([])
+    expect(fs.existsSync(dir)).toBe(false)
+    expect(deps.addToLibrary).not.toHaveBeenCalled()
   })
 
   it('removes a session whose recorder stopped before the first frame, leaving only an empty segment file', async () => {

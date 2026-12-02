@@ -21,6 +21,8 @@ export interface ObsMatch {
   liveTrusted: boolean
   confirmed?: boolean
   cancelled?: boolean
+  /** The output can never be imported (deleted, remote, or an unsupported container); finalization skips it. */
+  unavailable?: boolean
   added?: boolean
 }
 

@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST,
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_NOT_FOUND,
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -475,16 +475,18 @@ impl Duplication {
             .into_iter()
             .find(|(_, m)| *m == monitor.0 as isize)
         else {
+            // `dda_adapter_changed:` tells the app to restart: the next start creates DDA on the adapter driving the monitor.
             bail!(
-                "capture_failed: The game monitor is not driven by the recording adapter; DDA cannot capture it (use window capture)"
+                "capture_failed: dda_adapter_changed: The game monitor is not driven by the recording adapter; DDA cannot capture it until capture restarts on that adapter"
             );
         };
         let dup = duplicate(&output, gpu, monitor)?;
         // SAFETY: dup was just created and is valid.
         let desc = unsafe { dup.GetDesc() };
         if desc.DesktopImageInSystemMemory.as_bool() {
+            // `dda_unsupported:` tells the app that every DDA retry fails the same way, so it switches to window capture.
             bail!(
-                "capture_failed: This display driver stores desktop images in system memory, which DDA does not support (use window capture)"
+                "capture_failed: dda_unsupported: This display driver stores desktop images in system memory, which DDA does not support (use window capture)"
             );
         }
         if rotation_unhandled(desc.Rotation) {
@@ -553,8 +555,14 @@ fn duplicate(output: &IDXGIOutput, gpu: &Gpu, monitor: HMONITOR) -> Result<IDXGI
         .cast()
         .context("capture_failed: Desktop Duplication is not supported by the system")?;
     // SAFETY: The device belongs to this output adapter.
-    unsafe { output1.DuplicateOutput(&gpu.device) }
-        .context("capture_failed: Failed to create Desktop Duplication")
+    unsafe { output1.DuplicateOutput(&gpu.device) }.map_err(|error| {
+        let context = if error.code() == DXGI_ERROR_UNSUPPORTED {
+            "capture_failed: dda_unsupported: Desktop Duplication is not supported for this display"
+        } else {
+            "capture_failed: Failed to create Desktop Duplication"
+        };
+        anyhow::Error::new(error).context(context)
+    })
 }
 
 /// Capture tracking state: the current window, monitor, and duplication.
@@ -640,7 +648,7 @@ impl Tracker {
                     // DDA cannot duplicate an output owned by another adapter; rebuilding the whole GPU
                     // pipeline is out of scope, so stop cleanly instead of retrying forever.
                     bail!(
-                        "capture_failed: The game window moved to a monitor driven by a different graphics adapter (adapter {adapter}); DDA cannot continue on the original adapter. Restart with window capture to record across adapters. ({error:#})"
+                        "capture_failed: dda_adapter_changed: The game window moved to a monitor driven by a different graphics adapter (adapter {adapter}); DDA cannot continue on the original adapter; restart capture on the new adapter. ({error:#})"
                     );
                 }
                 let since = *self.failing_since.get_or_insert_with(|| {

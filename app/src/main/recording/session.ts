@@ -14,7 +14,7 @@ import { AditorrecClient, RecorderError, type RecorderEvent } from './aditorrec-
 import { diskFreeBytes, diskLevel } from './disk'
 import { probeStorageKind } from './storage-location'
 import { readGameAspect } from './game-aspect'
-import { MATCH_POST_PAD_SEC, cutMatches, finalizeSession, validateSessionDir, writeJson } from './finalize'
+import { MATCH_POST_PAD_SEC, cutMatches, finalizeSession, removeFinishedSessionDir, validateSessionDir, writeJson } from './finalize'
 import { recoverSessions, sessionRoots } from './recovery'
 import { LiveSession } from './live-session'
 import { ObsClient } from './obs-client'
@@ -54,6 +54,7 @@ function audioDeviceHint(error: unknown): string {
 function windowNotFound(error: unknown): boolean {
   return (error instanceof RecorderError && error.code === 'window_not_found') || String(error).includes('window_not_found:')
 }
+
 
 interface ActiveSession {
   pid: number
@@ -612,14 +613,15 @@ export class RecordingSessionService implements RecordingService {
         this.notice('warning', tr('Hook擷取無法使用，本次改用螢幕擷取（DDA）：{reason}', { reason: hookReason }))
         return this.begin(pid, builtin)
       }
-      if (capture === 'dda' && code === 'capture_failed' && String(error).includes('0x887A0004') && this.ddaFallbackPid !== pid && this.gamePid === pid) {
+      if (capture === 'dda' && code === 'dda_unsupported' && this.ddaFallbackPid !== pid && this.gamePid === pid) {
         this.ddaFallbackPid = pid
         this.log(`dda fallback pid=${pid}`)
         this.notice('warning', tr('螢幕擷取（DDA）無法在此系統使用，本次改用視窗擷取（WGC）'))
         return this.begin(pid, builtin)
       }
-      if (windowNotFound(error)) {
-        // The game window is not there while the game starts or closes; retry until the watcher sees the process exit.
+      if (windowNotFound(error) || code === 'dda_adapter_changed') {
+        // The game window is not there while the game starts or closes, or it just moved to another GPU's monitor;
+        // retry until the watcher sees the process exit.
         this.log(`game window unavailable pid=${pid}: ${String(error)}`)
         this.idle()
         this.scheduleRestart()
@@ -755,7 +757,7 @@ export class RecordingSessionService implements RecordingService {
     const code = error instanceof RecorderError ? error.code : 'recorder_crashed'
     if (!finalized) return
     if (!this.running) return
-    if (windowNotFound(error)) {
+    if (windowNotFound(error) || code === 'dda_adapter_changed') {
       this.log(`game window lost pid=${session.pid}: ${error.message}`)
       this.idle()
       this.scheduleRestart()
@@ -771,7 +773,7 @@ export class RecordingSessionService implements RecordingService {
       }
       return
     }
-    if (session.capture === 'dda' && code === 'capture_failed' && error.message.includes('0x887A0004') && this.ddaFallbackPid !== session.pid) {
+    if (session.capture === 'dda' && code === 'dda_unsupported' && this.ddaFallbackPid !== session.pid) {
       this.ddaFallbackPid = session.pid
       this.log(`dda fallback pid=${session.pid}`)
       this.notice('warning', tr('螢幕擷取（DDA）無法在此系統使用，本次改用視窗擷取（WGC）'))
@@ -857,8 +859,8 @@ export class RecordingSessionService implements RecordingService {
           this.obsStoppedAt = Date.now()
         }
         await session.obs.close()
-        // Retry transient ENOTEMPTY/EBUSY/EPERM from antivirus or indexers still holding files after OBS stops.
-        await fs.promises.rm(session.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        // Nothing was recorded: a lock held by antivirus or an indexer must not fail the session; startup recovery retries.
+        await removeFinishedSessionDir(session.dir, this.deps)
         this.active = null
         this.idle()
         return true

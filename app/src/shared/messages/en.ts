@@ -8,6 +8,7 @@ const messages: MessageTable = {
   '編碼暫時停滯，錄影仍在繼續，部分畫面可能遺失。': 'Encoding has temporarily stalled. Recording continues, but some video frames may be lost.',
   '編碼已停滯 60 秒，錄影失敗，將嘗試保留已完成的片段。': 'Encoding has stalled for 60 seconds. Recording failed; completed segments will be recovered if possible.',
 
+  'Aditor 無法啟動：{error}': 'Aditor could not start: {error}',
   '無法儲存媒體庫，變更尚未寫入磁碟。請確認磁碟空間與檔案權限後重試。': 'Could not save the media library. Changes have not been written to disk. Check the available disk space and file permissions, then try again.',
   'OBS 尚未確認停止，已保留工作；請在 OBS 確認錄影狀態並手動匯入影片': 'OBS has not confirmed that recording stopped. The recording job has been kept. Check the recording status in OBS and import the video manually.',
   'OBS 錄影尚未停止，已保留工作': 'The OBS recording has not stopped yet. The recording job has been kept.',
@@ -199,7 +200,9 @@ const messages: MessageTable = {
   'OBS 停止路徑遺失，請手動匯入並確認錄影': 'OBS did not return the recorded file path. Import the video manually and verify the recording.',
   'OBS 逐局錄影尚未完成，已保留工作供下次啟動重試': 'The OBS per-match recording is not finished. The recording job has been kept and will be retried on the next launch.',
   'OBS 逐局影片尚未完成': 'The OBS per-match video is not finished yet.',
-  'OBS 逐局影片不是可讀取的本機檔案': 'The OBS per-match video is not a readable local file.',
+  'OBS 逐局影片暫時無法讀取，已保留工作供下次補收尾': 'The OBS per-match video cannot be read right now. The recording job has been kept to finalize next time.',
+  'OBS 逐局影片已不存在，已略過此局': 'The OBS per-match video no longer exists, so this match was skipped.',
+  'OBS 逐局影片不是可讀取的本機檔案，已略過此局；請在 OBS 主機確認並手動匯入': 'The OBS per-match video is not a readable local file, so this match was skipped. Check on the OBS machine and import it manually.',
   'OBS 原檔位於錄影工作目錄內': 'The OBS source file is inside the recording work folder.',
   '無法取得 OBS 影片長度': 'Could not read the OBS video length.',
   'OBS 連線中斷，即時偵測繼續，正在嘗試重新連線': 'OBS connection lost. Live detection continues while reconnecting.',
