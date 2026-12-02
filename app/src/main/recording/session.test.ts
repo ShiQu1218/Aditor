@@ -727,6 +727,20 @@ describe('recording service state machine', () => {
     await waitFor(() => vi.mocked(value.deps.findApexPid!).mock.calls.length >= polls + 3)
     expect(onGameExit).toHaveBeenCalledTimes(1)
   })
+
+  it('tags a recovery refusal with its stable code without uploading the message', async () => {
+    const value = rig()
+    value.deps.onDiagnostic = vi.fn()
+    value.settings.autoRecord = false
+    const dir = sessionDir(value.root)
+    // A cuttable session (recording.json and init.mp4) whose index is lost; without init.mp4 it is a removal leftover.
+    fs.writeFileSync(path.join(dir, 'init.mp4'), 'header')
+    fs.writeFileSync(path.join(dir, 'seg_000001.m4s'), 'recoverable footage')
+    value.service.start()
+    await waitFor(() => value.service.status().error?.code === 'recovery_failed')
+    expect(value.deps.onDiagnostic).toHaveBeenCalledExactlyOnceWith({ component: 'recording-service', code: 'recovery_failed',
+      message: 'Recording recovery failed', tags: { error_code: 'INDEX_MISSING' } })
+  })
 })
 
 describe.skipIf(!ffmpeg)('recording service integration with real finalization', () => {
