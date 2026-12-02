@@ -42,6 +42,12 @@ async function permanentlyDeleted(file: string): Promise<boolean> {
   } catch { return false }
 }
 
+/** Why an OBS file that cannot be read now will never be importable, or null when it may come back (drive offline, file locked). */
+async function permanentlyUnavailable(file: unknown): Promise<'unsupported' | 'deleted' | null> {
+  if (!localVideoPath(file)) return 'unsupported'
+  return await permanentlyDeleted(file) ? 'deleted' : null
+}
+
 /**
  * Read the OBS source without modifying it; reserve the output temporary file exclusively with
  * reserveOutput. Return the actual source start time in seconds. Stream copy must start at a keyframe:
@@ -103,17 +109,12 @@ export async function finalizeObsSession(dir: string, deps: RecordingDeps, confi
     throw new ObsRecoveryPending('OBS recording stop is unconfirmed')
   }
   if (!meta?.outputPath || !await localFile(meta.outputPath)) {
+    const reason = await permanentlyUnavailable(meta?.outputPath)
     // A local path that is unreadable right now (drive offline, file locked) may come back; keep live.json for a retry.
-    if (localVideoPath(meta?.outputPath)) {
-      // A file deleted from an accessible folder never comes back; do not keep retrying it on every startup.
-      if (await permanentlyDeleted(meta.outputPath)) {
-        deps.notify('warning', tr('OBS 影片已不存在，已移除這次錄影的收尾工作'))
-        await removeFinishedSessionDir(dir, deps)
-        return []
-      }
-      throw new Error(tr('OBS 影片暫時無法讀取，已保留工作供下次補收尾'))
-    }
-    deps.notify('warning', tr('OBS 影片不是可讀取的本機檔案，未加入媒體庫；請在 OBS 主機確認並手動匯入'))
+    if (!reason) throw new Error(tr('OBS 影片暫時無法讀取，已保留工作供下次補收尾'))
+    // A deleted file or a remote/unsupported one never becomes importable; do not keep retrying it on every startup.
+    deps.notify('warning', reason === 'deleted' ? tr('OBS 影片已不存在，已移除這次錄影的收尾工作')
+      : tr('OBS 影片不是可讀取的本機檔案，未加入媒體庫；請在 OBS 主機確認並手動匯入'))
     await removeFinishedSessionDir(dir, deps)
     return []
   }
@@ -239,22 +240,46 @@ export async function finalizeObsMatches(dir: string, deps: RecordingDeps, confi
   const live = await readOptional<LiveFile>(path.join(dir, 'live.json'))
   const trusted = finishing && !!live && isTrusted(live)
   const outputs: string[] = []
+  // A match whose file can never be imported is skipped once, like the whole-session path, instead of failing this and
+  // every later match, the session finalization and each startup recovery forever.
+  const skipUnavailable = async (match: ObsMatch, reason: 'unsupported' | 'deleted'): Promise<void> => {
+    match.unavailable = true
+    await persist()
+    deps.notify('warning', reason === 'deleted' ? tr('OBS 逐局影片已不存在，已略過此局')
+      : tr('OBS 逐局影片不是可讀取的本機檔案，已略過此局；請在 OBS 主機確認並手動匯入'))
+  }
   for (const match of matches) {
     if (match.confirmed === false && match.stopped && !match.cancelled) {
       match.cancelled = true
       await persist()
     }
-    if (match.cancelled) continue
+    if (match.cancelled || match.unavailable) continue
     if (!match.stopped && !finishing) continue
     if (!match.stopped || !match.outputPath) throw new Error(tr('OBS 逐局影片尚未完成'))
     const file = match.outputPath
     if (outputWasRemoved(dir, file)) continue
-    if (!await localFile(file)) throw new Error(tr('OBS 逐局影片不是可讀取的本機檔案'))
-    const relative = path.relative(await fs.promises.realpath(dir), await fs.promises.realpath(file))
-    if (!relative.startsWith('..') && !path.isAbsolute(relative)) throw new Error(tr('OBS 原檔位於錄影工作目錄內'))
-    if (!match.added || !match.liveCached || (trusted && !match.liveTrusted)) {
-      const info = await settledProbe(file, async () => deps.probeVideo
-        ? deps.probeVideo(file) : { duration: await createMediaEndProbe(ffprobePath(deps.ffmpegPath))(file) }, deps.obsFileSettleMs ?? OBS_FILE_SETTLE_STEP_MS)
+    if (!await localFile(file)) {
+      const reason = await permanentlyUnavailable(file)
+      if (!reason) throw new Error(tr('OBS 逐局影片暫時無法讀取，已保留工作供下次補收尾'))
+      await skipUnavailable(match, reason)
+      continue
+    }
+    const needsProbe = !match.added || !match.liveCached || (trusted && !match.liveTrusted)
+    let info: { duration?: number | null; width?: number; height?: number; codec?: string } | null = null
+    try {
+      const relative = path.relative(await fs.promises.realpath(dir), await fs.promises.realpath(file))
+      if (!relative.startsWith('..') && !path.isAbsolute(relative)) throw new Error(tr('OBS 原檔位於錄影工作目錄內'))
+      if (needsProbe) {
+        info = await settledProbe(file, async () => deps.probeVideo
+          ? deps.probeVideo(file) : { duration: await createMediaEndProbe(ffprobePath(deps.ffmpegPath))(file) }, deps.obsFileSettleMs ?? OBS_FILE_SETTLE_STEP_MS)
+      }
+    } catch (error) {
+      // The file can vanish while OBS settles it (a remux-and-delete script, the user); only a confirmed deletion is skipped.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await permanentlyUnavailable(file) !== 'deleted') throw error
+      await skipUnavailable(match, 'deleted')
+      continue
+    }
+    if (info) {
       if (!info.duration) throw new Error(tr('無法取得 OBS 影片長度'))
       if (!match.added) {
         addRecorded(deps, [file], config.game)
