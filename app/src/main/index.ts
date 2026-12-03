@@ -226,7 +226,7 @@ async function initEngineAndServices(): Promise<void> {
     profileDir: templateProfileDir,
     addToLibrary: (paths, game) => {
       library!.add(paths, 'recording', game)
-      if (!library!.flush()) throw new Error('Failed to save library')
+      if (!library!.flush()) throw library!.saveFailure()
       pushLibrary()
     },
     enqueueAnalysis: (videoPath) => queue!.enqueue(videoPath),

@@ -69,6 +69,7 @@ export class Library {
   private dirty = false
   /** Set when library.json exists but could not be read or backed up; saving then would overwrite the user's library with partial data. */
   private saveBlocked = false
+  private lastSaveError: unknown = null
 
   load(): void {
     if (!fs.existsSync(this.file)) return
@@ -115,11 +116,24 @@ export class Library {
     try {
       writeFileAtomicSync(this.file, JSON.stringify(this.entries, null, 2))
       this.dirty = false
+      this.lastSaveError = null
       return true
     } catch (err) {
+      this.lastSaveError = err
       console.error('Failed to save library:', err)
       return false
     }
+  }
+
+  /** Why the pending changes are not on disk, as a coded error: callers that fail on it feed `code`/`syscall` to telemetry. */
+  saveFailure(): Error & { code: string; syscall?: string } {
+    if (this.saveBlocked) {
+      return Object.assign(new Error('Library saving is disabled: library.json could not be read or backed up'), { code: 'LIBRARY_SAVE_BLOCKED' })
+    }
+    const cause = this.lastSaveError
+    const syscall = (cause as NodeJS.ErrnoException | null)?.syscall
+    return Object.assign(new Error(`Failed to save library: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }),
+      { code: 'LIBRARY_SAVE_FAILED', ...(typeof syscall === 'string' ? { syscall } : {}) })
   }
 
   /** Progress updates change memory only and are persisted at most once every 2 seconds (a 2-hour analysis will not write 4 times per second). */
