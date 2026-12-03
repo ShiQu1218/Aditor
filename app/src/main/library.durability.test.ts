@@ -172,6 +172,29 @@ describe('Library durability (I3)', () => {
     expect(fs.readFileSync(file, 'utf-8')).toBe(original)
   })
 
+  it('saveFailure() codes a blocked save so finalization telemetry can tell it apart', () => {
+    fs.writeFileSync(file, '[]')
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+    })
+    const lib = new Library(file)
+    read.mockRestore()
+    lib.add(['D:/Videos/new.mp4'])
+    expect(lib.flush()).toBe(false)
+    expect(lib.saveFailure()).toMatchObject({ code: 'LIBRARY_SAVE_BLOCKED' })
+  })
+
+  it('saveFailure() keeps the syscall and cause of a failed write', () => {
+    const lib = new Library(file)
+    const cause = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC', syscall: 'write' })
+    vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw cause })
+    lib.add(['D:/Videos/new.mp4'])
+    expect(lib.flush()).toBe(false)
+    const failure = lib.saveFailure()
+    expect(failure).toMatchObject({ code: 'LIBRARY_SAVE_FAILED', syscall: 'write', cause })
+    expect(failure.message).toContain('ENOSPC')
+  })
+
   it('a corrupt library.json whose backup fails is never overwritten', () => {
     fs.writeFileSync(file, '[{"path":')
     const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
