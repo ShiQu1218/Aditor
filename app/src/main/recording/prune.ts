@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import type { LiveMatch, LiveSegment } from '../../shared/recording'
-import { MATCH_PRE_PAD_SEC, MATCH_POST_PAD_SEC, validateSessionDir, writeJson } from './finalize'
+import { MATCH_PRE_PAD_SEC, MATCH_POST_PAD_SEC, unlinkWithRetry, validateSessionDir, writeJson } from './finalize'
 import { tr } from '../../shared/locale'
 import { recordingError } from './errors'
 
@@ -26,7 +26,7 @@ export async function pruneSegments(dir: string, segments: readonly LiveSegment[
         const stat = await fs.promises.lstat(file)
         if (!stat.isFile() || stat.isSymbolicLink()) throw recordingError('SEGMENT_NOT_FILE', tr('錄影片段不是一般檔案'))
         if (!healthy()) break
-        await fs.promises.unlink(file)
+        await unlinkWithRetry(file)
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
       removed.push(s.seq)
     }

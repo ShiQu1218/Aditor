@@ -136,6 +136,29 @@ describe('recording index and safety boundaries', () => {
     expect(fs.readFileSync(output, 'utf8')).toBe(state === 'collision' ? 'different' : state === 'partial copy' ? 'rec' : 'recording')
   })
 
+  it('removes the published part after a scanner briefly locks it', async () => {
+    const dir = sessionDir(root()); const part = path.join(dir, 'test.part.mp4'); const output = path.join(dir, 'test.mp4')
+    fs.writeFileSync(part, 'recording')
+    const spy = vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY', syscall: 'unlink' }))
+    try {
+      await publishRecordingPart(part, output)
+      expect(spy).toHaveBeenCalledTimes(2)
+      expect(fs.readFileSync(output, 'utf8')).toBe('recording')
+      expect(fs.existsSync(part)).toBe(false)
+    } finally { spy.mockRestore() }
+  })
+
+  it('stops retrying a lasting lock and keeps the part for recovery', async () => {
+    const dir = sessionDir(root()); const part = path.join(dir, 'test.part.mp4'); const output = path.join(dir, 'test.mp4')
+    fs.writeFileSync(part, 'recording')
+    const spy = vi.spyOn(fs.promises, 'unlink').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY', syscall: 'unlink' }))
+    try {
+      await expect(publishRecordingPart(part, output)).rejects.toMatchObject({ code: 'EBUSY' })
+      expect(spy).toHaveBeenCalledTimes(6)
+      expect(fs.existsSync(part)).toBe(true)
+    } finally { spy.mockRestore() }
+  })
+
   it('publishes with exclusive copying when hard links are unsupported', async () => {
     const dir = sessionDir(root()); const part = path.join(dir, 'test.part.mp4'); const output = path.join(dir, 'test.mp4')
     fs.writeFileSync(part, 'recording')

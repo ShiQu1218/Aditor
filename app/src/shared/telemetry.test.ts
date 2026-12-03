@@ -32,6 +32,12 @@ describe('telemetry privacy boundary', () => {
     expect(sanitizeTelemetryEvent({ tags: { component: 'rust-recorder', probe_stage: 'private', probe_encoder: 'C:/private', exit_code: 'private' } }).tags)
       .toEqual({ component: 'rust-recorder' })
   })
+  it('keeps whether a timed-out recorder had answered before', () => {
+    expect(sanitizeTelemetryEvent({ tags: { component: 'rust-recorder', first_reply: 'pending' } }).tags)
+      .toEqual({ component: 'rust-recorder', first_reply: 'pending' })
+    expect(sanitizeTelemetryEvent({ tags: { component: 'rust-recorder', first_reply: 'C:/private' } }).tags)
+      .toEqual({ component: 'rust-recorder' })
+  })
   it('keeps only the redacted diagnostic detail and a fixed-shape stage from extra data', () => {
     const clean = sanitizeTelemetryEvent({ tags: { component: 'rust-recorder', stage: 'audio_encode', other: 'x' },
       extra: { detail: 'Cannot read C:/Users/Alice/a.mp4', secret: 'private' }, fingerprint: ['a', 'b'] })
