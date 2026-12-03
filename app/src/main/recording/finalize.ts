@@ -46,18 +46,24 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
 }
 
 const LOCK_CODES = ['EPERM', 'EACCES', 'EBUSY']
-const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800]
+const LOCK_RETRY_DELAYS_MS = [50, 100, 200, 400, 800]
 
-/** Windows denies replacing a file another process (antivirus, indexer, sync client) has open; such locks clear within a moment. */
-async function renameWithRetry(from: string, to: string): Promise<void> {
+/**
+ * Windows denies replacing or deleting a file another process (antivirus, indexer, sync client) has open, and those
+ * scanners open files right after FFmpeg or the recorder finishes writing them; such locks clear within a moment.
+ */
+async function retryOnLock(operation: () => Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt++) {
-    try { return await fs.promises.rename(from, to) }
+    try { return await operation() }
     catch (error) {
-      if (attempt >= RENAME_RETRY_DELAYS_MS.length || !LOCK_CODES.includes((error as NodeJS.ErrnoException).code ?? '')) throw error
-      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_DELAYS_MS[attempt]))
+      if (attempt >= LOCK_RETRY_DELAYS_MS.length || !LOCK_CODES.includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_DELAYS_MS[attempt]))
     }
   }
 }
+
+const renameWithRetry = (from: string, to: string): Promise<void> => retryOnLock(() => fs.promises.rename(from, to))
+export const unlinkWithRetry = (file: string): Promise<void> => retryOnLock(() => fs.promises.unlink(file))
 
 const REMOVE_RETRY = { maxRetries: 5, retryDelay: 200 }
 /** Written before a finished removal and deleted last: recovery then only finishes the removal instead of finalizing leftovers. */
@@ -195,7 +201,7 @@ export async function readOptional<T>(file: string): Promise<T | null> {
 /** Publish without replacing a file created after the output name was reserved. */
 export async function publishRecordingPart(part: string, output: string): Promise<void> {
   await linkOrCopyExclusive(part, output)
-  await fs.promises.unlink(part)
+  await unlinkWithRetry(part)
 }
 
 async function fileDigest(file: string): Promise<string> {
@@ -257,7 +263,7 @@ export async function resumeMatchPart(dir: string, marker: { cuts: { outputPath:
     }
     if (!stat) {
       if (fs.existsSync(pending.output)) {
-        await fs.promises.unlink(file)
+        await unlinkWithRetry(file)
         return null
       }
       // Keep the reservation until the caller has persisted removal of the stale marker.
@@ -271,14 +277,14 @@ export async function resumeMatchPart(dir: string, marker: { cuts: { outputPath:
           await fileDigest(pending.part) !== await fileDigest(pending.output)) {
         throw recordingError('OUTPUT_EXISTS', tr('輸出影片已存在：{output}', { output: pending.output }))
       }
-      await fs.promises.unlink(pending.part)
+      await unlinkWithRetry(pending.part)
     } else {
       await publishRecordingPart(pending.part, pending.output)
     }
   } else {
-    await fs.promises.unlink(pending.part).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+    await unlinkWithRetry(pending.part).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
   }
-  await fs.promises.unlink(file)
+  await unlinkWithRetry(file)
   return null
 }
 
@@ -313,7 +319,7 @@ async function remuxMatch(dir: string, deps: RecordingDeps, config: SessionSnaps
     marker.cuts.push(cut)
     recorded = true
     await publishRecordingPart(part, output)
-    await fs.promises.unlink(pending)
+    await unlinkWithRetry(pending)
     return cut
   } catch (error) {
     if (!recorded) {
@@ -556,10 +562,10 @@ export async function finalizeSession(dir: string, deps: RecordingDeps): Promise
     const stale = await resumeMatchPart(dir, { cuts: [marker] })
     if (stale === marker.outputPath) {
       // The reserved part was deleted before publication: drop the marker and finalize again from the segments below.
-      await fs.promises.unlink(markerPath)
+      await unlinkWithRetry(markerPath)
       marker = null
     } else if (await outputLostWithSegments(dir, marker.outputPath, await readIndex(dir))) {
-      await fs.promises.unlink(markerPath)
+      await unlinkWithRetry(markerPath)
       marker = null
     }
   }
@@ -616,7 +622,7 @@ export async function finalizeSession(dir: string, deps: RecordingDeps): Promise
       await writeJson(markerPath, marker)
       recorded = true
       await publishRecordingPart(part, output)
-      await fs.promises.unlink(pending)
+      await unlinkWithRetry(pending)
       reportMissing(deps, missing, output)
     } catch (error) {
       if (!recorded) {
