@@ -5,8 +5,8 @@ const { WebSocketServer } = require('ws')
 const { encode, decode } = require('@msgpack/msgpack')
 const hash = (value: string): string => createHash('sha256').update(value).digest('base64')
 
-export async function fakeObs(options: { password?: string; recording?: boolean; outputPath?: string; outputPaths?: string[]; duration?: number; stall?: 'hello' | 'request' } = {}) {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+export async function fakeObs(options: { password?: string; recording?: boolean; outputPath?: string; outputPaths?: string[]; duration?: number; stall?: 'hello' | 'request'; port?: number } = {}) {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: options.port ?? 0 })
   await new Promise<void>((resolve) => server.once('listening', resolve))
   let recording = options.recording ?? false
   const calls: string[] = []

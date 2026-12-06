@@ -28,9 +28,9 @@ export class ObsClient extends EventEmitter {
     } catch (error) {
       await this.close()
       const code = (error as { code?: unknown }).code
-      // Keep the WebSocket close code (4009 auth, 1006 unreachable, ...) so failure reports can tell the causes apart.
+      // Keep the WebSocket close code (4009 auth, 1006 unreachable, ...) or OBS_TIMEOUT so callers and reports can tell the causes apart.
       throw Object.assign(new Error(code === 4009 ? tr('OBS 密碼驗證失敗，請檢查密碼') : tr('無法連線 OBS，請確認 WebSocket 伺服器與主機、連接埠設定')),
-        typeof code === 'number' ? { code } : {})
+        typeof code === 'number' || typeof code === 'string' ? { code } : {})
     }
   }
 
