@@ -7,6 +7,8 @@ import { createSegments, ffmpeg, fakeCommand, fakeLiveCommand, makeDeps, session
 import { fakeObs } from './obs-test-support'
 import { finalizeSession, writeJson } from './finalize'
 import { ObsClient } from './obs-client'
+import { obsUnreachable } from './session'
+import { ObsRecording } from './obs-session'
 
 const cleanup: Array<() => Promise<void> | void> = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); vi.restoreAllMocks() })
@@ -26,6 +28,35 @@ async function rig(server: Awaited<ReturnType<typeof fakeObs>> | null, fallback 
   await waitFor(() => fs.existsSync(root))
   return { service, deps, trace, root }
 }
+describe('obsUnreachable', () => {
+  it('retries only when OBS could not be reached', () => {
+    expect(obsUnreachable(Object.assign(new Error('refused'), { code: -1 }))).toBe(true)
+    expect(obsUnreachable(Object.assign(new Error('closed'), { code: 1006 }))).toBe(true)
+    expect(obsUnreachable(Object.assign(new Error('timeout'), { code: 'OBS_TIMEOUT' }))).toBe(true)
+    expect(obsUnreachable(Object.assign(new Error('not ready'), { code: 'OBS_NOT_READY' }))).toBe(true)
+    expect(obsUnreachable(Object.assign(new Error('auth'), { code: 4009 }))).toBe(false)
+    expect(obsUnreachable(Object.assign(new Error('rpc'), { code: 4010 }))).toBe(false)
+    expect(obsUnreachable(Object.assign(new Error('request'), { code: 'OBS_REQUEST_FAILED' }))).toBe(false)
+    expect(obsUnreachable(new Error('plain'))).toBe(false)
+  })
+  it('keeps the timeout code when OBS accepts the socket but never says hello', async () => {
+    const server = await fakeObs({ stall: 'hello' }); cleanup.push(server.close)
+    const error = await new ObsClient(50).connect('127.0.0.1', server.port).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 'OBS_TIMEOUT' })
+    expect(obsUnreachable(error)).toBe(true)
+  })
+  it('reports OBS as not ready when it cannot answer before anything was started', async () => {
+    const server = await fakeObs({ stall: 'request' }); cleanup.push(server.close)
+    const root = tempRoot(); cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }))
+    const obs = new ObsRecording(root, { ...makeDeps(root).getSettings(), obsPort: server.port }, undefined, () => {})
+    ;(obs.client as unknown as { timeoutMs: number }).timeoutMs = 50
+    const error = await obs.start().catch((e: unknown) => e)
+    await obs.close()
+    expect(error).toMatchObject({ code: 'OBS_NOT_READY' })
+    expect(obsUnreachable(error)).toBe(true)
+    expect(server.calls).not.toContain('StartRecord')
+  })
+})
 describe('OBS recording lifecycle', () => {
   it('keeps the job when capture startup and stopping the owned OBS recording both fail', async () => {
     const server = await fakeObs(); cleanup.push(server.close)
@@ -178,6 +209,44 @@ describe('OBS recording lifecycle', () => {
     expect(start.encode === null).toBe(!fallback)
     expect(r.service.status().backend).toBe(fallback ? 'builtin' : 'obs')
     expect(r.deps.notify).toHaveBeenCalled()
+    await r.service.stopManual()
+  })
+  it('attaches OBS once it opens after the game started and records the rest of the session', async () => {
+    // Reserve a port, then leave it closed so OBS is unreachable when the session starts.
+    const probe = await fakeObs(); const port = probe.port; await probe.close()
+    const r = await rig({ port } as Awaited<ReturnType<typeof fakeObs>>, false)
+    expect(await r.service.startManual()).toBe(true)
+    expect(r.service.status()).toMatchObject({ backend: 'obs', detectionOnly: true })
+    const server = await fakeObs({ port }); cleanup.push(server.close)
+    await waitFor(() => server.calls.includes('StartRecord'))
+    await waitFor(() => r.service.status().detectionOnly === false)
+    expect(r.service.status().obsRecording).toBe(true)
+    const dir = path.join(r.root, 'videos', '.sessions', r.service.status().sessionId!)
+    await waitFor(() => JSON.parse(fs.readFileSync(path.join(dir, 'obs.json'), 'utf8')).recordStartedAt > 0)
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'obs.json'), 'utf8'))
+    const session = JSON.parse(fs.readFileSync(path.join(dir, 'session.json'), 'utf8'))
+    // Detections are aligned to the capture start, which predates the late OBS recording.
+    await waitFor(() => JSON.parse(fs.readFileSync(path.join(dir, 'obs.json'), 'utf8')).captureStartedAt === Date.parse(session.started_at))
+    expect(meta.recordStartedAt).toBeGreaterThanOrEqual(Date.parse(session.started_at))
+    await r.service.stopManual()
+    expect(server.calls).toContain('StopRecord')
+  })
+  it('stops trying to attach OBS once the session ends', async () => {
+    const probe = await fakeObs(); const port = probe.port; await probe.close()
+    const r = await rig({ port } as Awaited<ReturnType<typeof fakeObs>>, false)
+    await r.service.startManual()
+    await r.service.stopManual()
+    const server = await fakeObs({ port }); cleanup.push(server.close)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(server.calls).toHaveLength(0)
+  })
+  it('does not retry OBS when the password is rejected', async () => {
+    const server = await fakeObs({ password: 'right' }); cleanup.push(server.close)
+    const r = await rig(server, false)
+    r.deps.getObsPassword = () => 'wrong'
+    await r.service.startManual()
+    expect(r.service.status().detectionOnly).toBe(true)
+    expect((r.service as any).active.obsAttachTimer).toBeUndefined()
     await r.service.stopManual()
   })
   it('continues capture during disconnects and reconnects with backoff without starting duplicate recordings', async () => {

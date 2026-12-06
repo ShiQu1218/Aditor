@@ -4,7 +4,8 @@ import { randomBytes } from 'crypto'
 import { EventEmitter } from 'events'
 import {
   IDLE_RECORDING_STATUS,
-  type LiveState, type LiveUpdate, type RecordingBackend, type RecordingMode, type RecordingService, type RecordingStatus, type RecorderCapabilities, type ObsTestResult
+  type LiveState, type LiveUpdate, type RecordingBackend, type RecordingMode, type RecordingService, type RecordingStatus, type RecorderCapabilities, type ObsTestResult,
+  type RecordingSettings
 } from '../../shared/recording'
 import { isSafeLocalDirPath } from '../safe-path'
 import { GameWatcher, createGameProcessFinder, createRecorderGameQuery, sameProcess, type GameProcess, type GameQuery } from './game-watcher'
@@ -79,6 +80,8 @@ interface ActiveSession {
   obsFailed?: boolean
   obsEndAt?: number
   obsTimer?: ReturnType<typeof setTimeout>
+  /** Pending attempt to attach OBS after it was unreachable when the session started. */
+  obsAttachTimer?: ReturnType<typeof setTimeout>
   obsWork: Promise<void>
   /** aditorrec has reported started (capture has actually begun). */
   captured: boolean
@@ -88,6 +91,18 @@ interface ActiveSession {
 
 /** After stopping our OBS recording, treat active status during this interval as still stopping. */
 const OBS_STOP_GRACE_MS = 30_000
+const OBS_ATTACH_MAX_DELAY_MS = 30_000
+/** obs-websocket closes with 4000+ codes for protocol and authentication errors, which fail the same way on every attempt. */
+const OBS_PROTOCOL_CLOSE_CODE_MIN = 4000
+
+/**
+ * True when OBS is not running yet, or is still loading, and nothing was started, so a later attempt can succeed.
+ * A rejected password, a protocol error, or a failure after StartRecord was sent would fail the same way again.
+ */
+export function obsUnreachable(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return (typeof code === 'number' && code < OBS_PROTOCOL_CLOSE_CODE_MIN) || code === 'OBS_TIMEOUT' || code === 'OBS_NOT_READY'
+}
 /**
  * Delay capture after Apex launches while Aditor is running. During startup the game creates its window, switches to
  * fullscreen, and loads its anti-cheat driver; capturing or creating devices at that point is
@@ -553,27 +568,15 @@ export class RecordingSessionService implements RecordingService {
       })
       if (settings.backend === 'obs') {
         try {
-          // Use the same fallback for decryption and connection errors; never include the password in the settings snapshot.
-          const password = this.deps.getObsPassword?.()
-          current.obs = new ObsRecording(dir, settings, password, (message) => this.notice('warning', message), this.deps.obsReconnectBaseMs)
-          await current.obs.start(this.obsStoppedAt + (this.deps.obsStopGraceMs ?? OBS_STOP_GRACE_MS))
-          this.update({ obsRecording: current.obs.recording })
-          current.obs.on('stopped', () => {
-            if (this.active === current && !current.ending) this.update(current.obs?.perMatch ? { obsRecording: false } : { detectionOnly: true })
-            if (current.obs?.perMatch && !current.ending) this.queueObs(current, () => this.completeObsMatches(current))
-            if (this.pendingObs.has(current.id)) void this.serialize(() => this.finishPendingObs(current))
-            else if (this.active === current && !current.ending && current.obs?.meta.adopted && current.obs.meta.outputPath) {
-              this.manualStopped = true
-              void this.serialize(() => this.finish())
-            }
-          })
+          await this.attachObs(current, settings)
         } catch (error) {
           this.reportFailure('obs_start_failed', error)
-          await current.obs?.close()
-          current.obs = null
-          this.notice('warning', tr('{message}；{fallback}', { message: (error as Error).message, fallback: settings.obsFallbackBuiltin ? tr('本次改用內建錄影器') : tr('本次僅執行即時偵測') }))
+          const retry = !settings.obsFallbackBuiltin && obsUnreachable(error)
+          this.notice('warning', tr('{message}；{fallback}', { message: (error as Error).message, fallback: settings.obsFallbackBuiltin ? tr('本次改用內建錄影器')
+            : retry ? tr('先執行即時偵測，OBS 開啟後會自動接上') : tr('本次僅執行即時偵測') }))
           if (settings.obsFallbackBuiltin) current.backend = 'builtin'
           else await writeJson(path.join(dir, 'obs.json'), { recordStartedAt: startedAt, captureStartedAt: startedAt, adopted: false })
+          if (retry) this.scheduleObsAttach(current, settings)
           this.update({ backend: current.backend, detectionOnly: !settings.obsFallbackBuiltin })
           await writeSnapshot()
         }
@@ -713,6 +716,56 @@ export class RecordingSessionService implements RecordingService {
     })().catch(onError).finally(() => { session.cutting = false })
   }
 
+  /** Connect to OBS and start (or adopt) its recording; `session.obs` is only set once OBS is ready. */
+  private async attachObs(session: ActiveSession, settings: RecordingSettings): Promise<void> {
+    // Use the same handling for decryption and connection errors; never include the password in the settings snapshot.
+    const obs = new ObsRecording(session.dir, settings, this.deps.getObsPassword?.(), (message) => this.notice('warning', message), this.deps.obsReconnectBaseMs)
+    try { await obs.start(this.obsStoppedAt + (this.deps.obsStopGraceMs ?? OBS_STOP_GRACE_MS)) }
+    catch (error) { await obs.close(); throw error }
+    session.obs = obs
+    this.update({ obsRecording: obs.recording })
+    obs.on('stopped', () => {
+      if (this.active === session && !session.ending) this.update(obs.perMatch ? { obsRecording: false } : { detectionOnly: true })
+      if (obs.perMatch && !session.ending) this.queueObs(session, () => this.completeObsMatches(session))
+      if (this.pendingObs.has(session.id)) void this.serialize(() => this.finishPendingObs(session))
+      else if (this.active === session && !session.ending && obs.meta.adopted && obs.meta.outputPath) {
+        this.manualStopped = true
+        void this.serialize(() => this.finish())
+      }
+    })
+  }
+
+  /** OBS was not running when the game started: keep live detection and attach OBS as soon as it can be reached. */
+  private scheduleObsAttach(session: ActiveSession, settings: RecordingSettings, attempt = 0): void {
+    const delay = Math.min(OBS_ATTACH_MAX_DELAY_MS, (this.deps.obsReconnectBaseMs ?? 1000) * 2 ** Math.min(attempt, 5))
+    session.obsAttachTimer = setTimeout(() => {
+      session.obsAttachTimer = undefined
+      void this.serialize(async () => {
+        if (this.active !== session || session.ending || !this.running || this.manualStopped) return
+        // The user may fix the OBS address after the start notice; keep the session's mode, which begin() may have changed.
+        const { obsHost, obsPort } = this.deps.getSettings()
+        try { await this.attachObs(session, { ...settings, obsHost, obsPort }) }
+        catch (error) {
+          if (obsUnreachable(error)) this.scheduleObsAttach(session, settings, attempt + 1)
+          else {
+            this.reportFailure('obs_start_failed', error)
+            this.notice('warning', tr('{message}；{fallback}', { message: (error as Error).message, fallback: tr('本次僅執行即時偵測') }))
+          }
+          return
+        }
+        const obs = session.obs!
+        // Capture already began, so the 'started' event will not align OBS; read the capture start from session.json now.
+        if (session.captured) {
+          session.writes = session.writes.then(() => obs.captureStarted(Date.now()))
+          void session.writes.catch(() => {})
+        }
+        this.update({ detectionOnly: false })
+        this.notice('warning', obs.perMatch ? tr('OBS 已連線，將從下一局開始錄影') : obs.meta.adopted ? tr('OBS 已連線，沿用 OBS 目前的錄影') : tr('OBS 已連線，開始錄影'))
+      })
+    }, delay)
+    session.obsAttachTimer.unref()
+  }
+
   private queueObs(session: ActiveSession, action: () => Promise<void>): void {
     session.obsWork = session.obsWork.then(action).catch((error) => {
       this.reportFailure('obs_match_failed', error)
@@ -834,6 +887,8 @@ export class RecordingSessionService implements RecordingService {
     session.ending = true
     session.gameClient?.stop()
     if (session.obsTimer) clearTimeout(session.obsTimer)
+    if (session.obsAttachTimer) clearTimeout(session.obsAttachTimer)
+    session.obsAttachTimer = undefined
     await session.obsWork
     this.clearDiskTimer()
     try { await session.client.stop() }

@@ -85,10 +85,16 @@ export class ObsRecording extends EventEmitter {
   /** `stopGraceUntil`: OBS may briefly report active after we stop our recording; wait for it to stop instead of mistaking it for a user-owned recording. */
   async start(stopGraceUntil = 0): Promise<void> {
     await this.connect()
-    let status = await this.client.status()
-    while (status.outputActive && Date.now() < stopGraceUntil) {
-      await new Promise((resolve) => setTimeout(resolve, OBS_STOP_POLL_MS))
+    let status: Awaited<ReturnType<ObsClient['status']>>
+    try {
       status = await this.client.status()
+      while (status.outputActive && Date.now() < stopGraceUntil) {
+        await new Promise((resolve) => setTimeout(resolve, OBS_STOP_POLL_MS))
+        status = await this.client.status()
+      }
+    } catch (error) {
+      // Nothing was started yet: OBS accepts WebSocket connections before it finishes loading and can answer requests.
+      throw recordingError('OBS_NOT_READY', (error as Error).message)
     }
     this.meta.adopted = status.outputActive
     if (status.outputActive) {
