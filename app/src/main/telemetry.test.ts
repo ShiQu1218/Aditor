@@ -445,6 +445,31 @@ describe('child diagnostics', () => {
     expect(stableDiagnostic('Cannot open C:\\Users\\Alice\\x.mp4 now').title).not.toContain('Alice')
   })
 
+  it('groups Windows system errors by code, not by the display language of their text', async () => {
+    const { stableDiagnostic } = await import('./telemetry')
+    // windows-rs Error: "<FormatMessage text> (0xHRESULT)"; Rust io::Error: "<FormatMessage text> (os error N)".
+    const snapshot = (text: string, code = '0x800705AF') => stableDiagnostic(`CreateToolhelp32Snapshot failed: ${text} (${code})`)
+    const english = snapshot('The paging file is too small for this operation to complete.')
+    expect(snapshot('页面文件太小，无法完成操作。')).toEqual(english)
+    expect(snapshot('分頁檔太小，無法完成操作。')).toEqual(english)
+    expect(english.title).toBe('CreateToolhelpNSnapshot failed: N')
+    expect(snapshot('拒絕存取。', '0x80070005').category).not.toBe(english.category)
+
+    const index = (text: string, code = 2) => stableDiagnostic(`Failed to read back recording index: ${text} (os error ${code})`)
+    expect(index('系統找不到指定的檔案。')).toEqual(index('The system cannot find the file specified.'))
+    expect(index('The system cannot find the file specified.').title).toBe('Failed to read back recording index: os error N')
+    expect(index('Access is denied.', 5).category).not.toBe(index('The system cannot find the file specified.').category)
+    expect(stableDiagnostic('RuntimeError: 系統找不到指定的路徑。 (os error 3)').title).toBe('RuntimeError: os error N')
+    // Only the title segment counts: a system error inside a stderr tail must not split the group.
+    expect(stableDiagnostic('ffmpeg decoding failed; stderr: 拒絕存取。 (os error 5)')).toEqual(stableDiagnostic('ffmpeg decoding failed'))
+    // Our own text around a bare code is kept as before.
+    expect(stableDiagnostic('Failed to activate audio device: 0x88890004').title).toBe('Failed to activate audio device: N')
+    expect(stableDiagnostic('capture_failed: DDA device was removed: 0x887A0005').title).toBe('capture_failed: DDA device was removed: N')
+    const blocked = 'The recorder process has exited (3221225730). Windows Application Control blocked the recorder or a dependency (0xC0E90002).'
+    expect(stableDiagnostic(blocked).title).toBe('The recorder process has exited (N). Windows Application Control blocked the recorder or a dependency (N).')
+    expect(stableDiagnostic('a: b: 系統找不到指定的檔案。 (os error 2)')).toEqual(stableDiagnostic('a: b: The system cannot find the file specified. (os error 2)'))
+  })
+
   it('does not report processes ended from outside, but still reports other exits', async () => {
     const { initializeTelemetry, reportChildDiagnostic } = await import('./telemetry')
     initializeTelemetry(true)

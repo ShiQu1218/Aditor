@@ -873,7 +873,8 @@ pub(super) fn run(
             }
             Err(AcquireError::DeviceLost(code)) => {
                 check_device(&gpu)?;
-                bail!("capture_failed: DDA device was removed ({code})");
+                // "<text> (0xHRESULT)" is the shape of a localized Windows message, which telemetry strips down to the code.
+                bail!("capture_failed: DDA device was removed: {code}");
             }
         }
     }
