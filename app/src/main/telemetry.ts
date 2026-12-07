@@ -82,19 +82,32 @@ export interface StableDiagnostic {
   stage?: string
 }
 
+/**
+ * A Windows system message after `: ` or at the start: Rust io::Error prints "<text> (os error N)" and windows-rs
+ * prints "<text> (0xHRESULT)", where <text> comes from FormatMessage in the user's display language.
+ * Our own messages therefore put codes after `: `, never in that parenthesized form.
+ */
+const WINDOWS_SYSTEM_MESSAGE = /(^|:\s+)[^:;\r\n(]*?\s*\((os error -?\d+|0x[0-9a-f]{8})\)/gi
+
 /** Remove everything that changes between occurrences of the same fault so Sentry groups them together. */
 export function stableDiagnostic(message: string): StableDiagnostic {
   const stage = message.match(/\bstage=([a-z_]{1,32})\b/)?.[1]
   for (const [pattern, category, title] of KNOWN_FAULTS) if (pattern.test(message)) return { category, title, stage }
   message = message.replace(/^(?:encode_failed:\s*)?Audio input pts=[^;]*;[^:]*:\s*/, '')
-  const title = redactTelemetryText(message.split(/[;\r\n]/)[0])
+  // Keep the system error code, which the title then hides, in the category so distinct OS errors stay separate issues.
+  const systemCodes: string[] = []
+  const head = message.split(/[;\r\n]/)[0].replace(WINDOWS_SYSTEM_MESSAGE, (_match, lead: string, code: string) => {
+    systemCodes.push(/^0x/i.test(code) ? `0x${code.slice(2).toUpperCase()}` : code)
+    return lead + code
+  })
+  const title = redactTelemetryText(head)
     // The text after the exit code is the process's stderr tail: different on every crash.
     .replace(/\(exit code (-?\d+|signal)[\s\S]*$/, '(exit code $1)')
     .replace(/\b\w+=\S+/g, '')
     .replace(/\b0x[0-9a-f]+\b/gi, 'N')
     .replace(/(exit code (?:-?\d+|signal))|\d+/g, (_match, exit: string | undefined) => exit ?? 'N')
     .replace(/\s+/g, ' ').trim().slice(0, 120)
-  return { category: title, title, stage }
+  return { category: systemCodes.length ? `${title} [${systemCodes.join(' ')}]` : title, title, stage }
 }
 
 /** Exit code carried by a process-exit diagnostic, from the recorder's exit_code tag or the engine's message. */
