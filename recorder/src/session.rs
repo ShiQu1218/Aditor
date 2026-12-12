@@ -13,7 +13,7 @@ use crate::{
         VideoParams, ENCODERS,
     },
     gpu::{auto_order, AdapterDesc, Gpu, Vendor},
-    index::{self, IndexWriter, SessionMeta},
+    index::{self, SessionMeta},
     ipc::{Backend, BackendError, EventSink},
     protocol::{ErrorCode, Event, GpuInfo, HelloInfo, StartArgs},
     shm::{self, ShmLayout, ShmWriter},
@@ -522,7 +522,8 @@ struct Session {
     capture: Option<Capture>,
     audio: Option<AudioCapture>,
     writer: Option<Arc<SegmentWriter>>,
-    index: Option<IndexWriter>,
+    /// The encoder's muxer writes index.jsonl; set when one was opened, so finish() can verify it.
+    indexed: bool,
     shm: ShmWriter,
     segments: Receiver<SegmentInfo>,
     notices: Receiver<CaptureNotice>,
@@ -662,7 +663,7 @@ impl Session {
             capture: Some(capture),
             audio: None,
             writer: None,
-            index: None,
+            indexed: false,
             shm,
             segments,
             notices,
@@ -692,8 +693,6 @@ impl Session {
             (0, 0)
         });
         if let Some(cfg) = &args.encode {
-            session.index =
-                Some(IndexWriter::create(dir).map_err(|e| failure(ErrorCode::Internal, e))?);
             let encoder_name = if matches!(args.capture, CaptureMethod::Dda | CaptureMethod::Hook) {
                 dda_encoder(&gpu, cfg, &session.events)
             } else {
@@ -719,6 +718,7 @@ impl Session {
                 )
                 .map_err(|e| failure(ErrorCode::EncodeFailed, e))?,
             ));
+            session.indexed = true;
         }
         let encoder = session.writer.as_ref().map(|w| w.encoder_name().to_owned());
         let _ = pipeline.set(session.writer.clone());
@@ -826,11 +826,6 @@ impl Session {
     }
     fn drain(&mut self) -> Result<(), BackendError> {
         for segment in self.segments.try_iter() {
-            if let Some(index) = &mut self.index {
-                index
-                    .append(&segment, SystemTime::now())
-                    .map_err(|e| failure(ErrorCode::Internal, e))?;
-            }
             if self.announced {
                 self.events.emit(&Event::Segment {
                     seq: segment.seq,
@@ -993,7 +988,7 @@ impl Session {
         stats.and(finish).and(drain).and(index)
     }
     fn check_index(&self) -> Result<(), BackendError> {
-        if self.index.is_some() {
+        if self.indexed {
             let entries = index::read_index(&self.dir.join("index.jsonl"))
                 .map_err(|e| failure(ErrorCode::Internal, e))?;
             if entries.len() != self.published
@@ -1212,7 +1207,7 @@ mod tests {
             capture: None,
             audio: None,
             writer: None,
-            index: None,
+            indexed: false,
             shm: ShmWriter::create(
                 &shm::shm_name(&format!("{tag}-{}", std::process::id())),
                 ShmLayout {

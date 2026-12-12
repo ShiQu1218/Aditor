@@ -11,10 +11,12 @@ use std::{
         Arc,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{ensure, Context, Result};
+
+use crate::index::IndexWriter;
 
 use super::{
     ffi::*,
@@ -182,6 +184,7 @@ pub(super) struct Muxer {
     io: *mut AVIOContext,
     output: Box<Output>,
     dir: PathBuf,
+    index: IndexWriter,
     sender: Sender<SegmentInfo>,
     pending: Vec<Pending>,
     pending_bytes: u64,
@@ -208,6 +211,8 @@ impl Muxer {
             io: ptr::null_mut(),
             output: Box::new(Output { file, error: None }),
             dir: dir.to_owned(),
+            // Indexed where segments are written: a recorder killed before its session loop runs still leaves a usable index.
+            index: IndexWriter::create(dir)?,
             sender,
             pending: Vec::new(),
             pending_bytes: 0,
@@ -360,13 +365,16 @@ impl Muxer {
         self.seq += 1;
         let bytes = self.output.file.metadata()?.len();
         ensure!(bytes > 0, "MP4 segment is empty");
-        // A closed receiver must not prevent the recording core from finishing the current file.
-        let _ = self.sender.send(SegmentInfo {
+        let segment = SegmentInfo {
             seq: self.seq,
             pts_secs: start as f64 / 10_000_000.,
             dur_secs: (end - start) as f64 / 10_000_000.,
             bytes,
-        });
+        };
+        // The segment file is synced above, so its index entry may be published now.
+        self.index.append(&segment, SystemTime::now())?;
+        // A closed receiver must not prevent the recording core from finishing the current file.
+        let _ = self.sender.send(segment);
         self.start = Some(end);
         Ok(())
     }
@@ -604,6 +612,7 @@ mod tests {
                 error: None,
             }),
             dir: dir.clone(),
+            index: IndexWriter::create(&dir).unwrap(),
             sender,
             pending: Vec::new(),
             pending_bytes: 0,
