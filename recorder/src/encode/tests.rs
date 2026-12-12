@@ -704,8 +704,16 @@ fn gpu_nv12_conversion_and_error_propagation() {
     muxer.push(packets, true).unwrap();
     muxer.finish().unwrap();
     drop(muxer);
+    // The muxer indexes each segment itself, so nothing has to drain the receiver for the index to be complete.
+    let index = crate::index::read_index(&dir.join("index.jsonl")).unwrap();
+    let segments = rx.try_iter().collect::<Vec<_>>();
+    assert!(!index.is_empty());
+    assert_eq!(
+        index.iter().map(|line| (line.seq, line.bytes)).collect::<Vec<_>>(),
+        segments.iter().map(|s| (s.seq, s.bytes)).collect::<Vec<_>>()
+    );
     let combined = dir.join("nv12.mp4");
-    concatenate(&dir, &rx.try_iter().collect::<Vec<_>>(), &combined);
+    concatenate(&dir, &segments, &combined);
     let metadata = Command::new(executable("ffprobe"))
         .args(["-v", "error", "-show_streams", "-of", "json"])
         .arg(&combined)
