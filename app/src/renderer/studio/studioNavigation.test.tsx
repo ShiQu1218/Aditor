@@ -263,4 +263,32 @@ describe('Studio navigation', () => {
     navigate('settings'); await flush()
     expect(document.querySelector('[aria-current="page"]')?.getAttribute('aria-label')).toBe(shellI18n.rail.settings)
   })
+
+  test('removing a video from an older date stays on that date instead of jumping to the latest date', async () => {
+    const latest = entry('D:/Apex_2026-12-16_23-41.mp4')
+    const oldNewer = entry('D:/Apex_2026-10-31_21-05.mp4')
+    const oldOlder = entry('D:/Apex_2026-10-31_20-25.mp4')
+    await start([latest, oldNewer, oldOlder])
+    const card = Array.from(document.querySelectorAll<HTMLElement>('.vcard-open'))
+      .find((el) => el.textContent?.includes('Apex_2026-10-31_20-25'))!
+    click(card); await flush()
+    expect(document.querySelector('.studio-file')?.textContent).toBe('Apex_2026-10-31_20-25.mp4')
+    fake.api.library.remove.mockImplementation(async () => { fake.setEntries([latest, oldNewer]); return undefined })
+    await requestRemoval(); await flush()
+    expect(document.querySelector('.studio-file')?.textContent).toBe('Apex_2026-10-31_21-05.mp4')
+  })
+
+  test('removing the last video on an older date opens the adjacent date instead of jumping to the latest date', async () => {
+    const latest = entry('D:/Apex_2026-12-16_23-41.mp4')
+    const middle = entry('D:/Apex_2026-11-05_20-29.mp4')
+    const oldest = entry('D:/Apex_2026-10-31_20-25.mp4')
+    await start([latest, middle, oldest])
+    const card = Array.from(document.querySelectorAll<HTMLElement>('.vcard-open'))
+      .find((el) => el.textContent?.includes('Apex_2026-10-31_20-25'))!
+    click(card); await flush()
+    expect(document.querySelector('.studio-file')?.textContent).toBe('Apex_2026-10-31_20-25.mp4')
+    fake.api.library.remove.mockImplementation(async () => { fake.setEntries([latest, middle]); return undefined })
+    await requestRemoval(); await flush()
+    expect(document.querySelector('.studio-file')?.textContent).toBe('Apex_2026-11-05_20-29.mp4')
+  })
 })

@@ -99,8 +99,11 @@ function AppContent(): JSX.Element {
         onOpenVideo={handleSelectVideo}
         playbackRequest={playbackRequest}
         onPlaybackRequestConsumed={() => setPlaybackRequest(undefined)}
-        onVideoRemoved={(path) => setCurrentVideo((current) =>
-          current?.replace(/\\/g, '/').toLowerCase() === path.replace(/\\/g, '/').toLowerCase() ? null : current)}
+        onVideoRemoved={(path, nextPath) => {
+          const same = (a: string | null) => a?.replace(/\\/g, '/').toLowerCase() === path.replace(/\\/g, '/').toLowerCase()
+          if (same(currentVideo)) setPlaybackRequest(undefined)
+          setCurrentVideo((current) => (same(current) ? (nextPath ?? null) : current))
+        }}
         onRegisterLeaveGuard={registerStudioLeaveGuard}
         onBack={() => { setPlaybackRequest(undefined); setView('library') }}
       />
