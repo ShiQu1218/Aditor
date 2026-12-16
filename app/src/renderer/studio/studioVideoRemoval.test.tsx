@@ -5,6 +5,7 @@ import { buttonByText, cleanupMounted, click, flush, press } from '../../../test
 import { mountStudio, STUDIO_VIDEO, type StudioMount } from '../../../test/studioHarness'
 import type { LibraryEntry } from '../../main/library'
 import { i18n } from '../i18n'
+import { pickNextVideoAfterRemoval } from './useStudioVideoRemoval'
 
 let studio: StudioMount | undefined
 afterEach(() => { cleanupMounted(); studio?.restore(); studio = undefined; vi.restoreAllMocks() })
@@ -165,4 +166,24 @@ test('a library lookup finishing after unmount does not prompt or delete', async
   complete([entry(STUDIO_VIDEO)]); await flush()
   expect(confirm).not.toHaveBeenCalled()
   expect(studio.fake.api.library.remove).not.toHaveBeenCalled()
+})
+
+test('pickNextVideoAfterRemoval prefers a remaining same-day video before falling back to an adjacent date', () => {
+  const latest = entry('D:/Apex_2026-12-16_23-41.mp4')
+  const mid = entry('D:/Apex_2026-11-05_20-29.mp4')
+  const oldFirst = entry('D:/Apex_2026-10-31_21-05.mp4')
+  const oldSecond = entry('D:/Apex_2026-10-31_20-25.mp4')
+  const older = entry('D:/Apex_2026-10-20_19-00.mp4')
+  const entries = [latest, mid, oldFirst, oldSecond, older]
+
+  // Deleting the last video on 2026-10-31 stays on 2026-10-31 instead of jumping to 2026-10-20 or 2026-12-16.
+  expect(pickNextVideoAfterRemoval(entries, oldSecond.path)).toBe(oldFirst.path)
+  // Deleting the first video on 2026-10-31 advances to the next video on 2026-10-31.
+  expect(pickNextVideoAfterRemoval(entries, oldFirst.path)).toBe(oldSecond.path)
+  // Deleting the only video on 2026-11-05 moves to the adjacent date rather than jumping to 2026-12-16.
+  expect(pickNextVideoAfterRemoval(entries, mid.path)).toBe(oldFirst.path)
+  // Deleting the oldest video when alone on its date moves to the nearest date.
+  expect(pickNextVideoAfterRemoval([latest, mid, older], older.path)).toBe(mid.path)
+  // Deleting the only video in the library returns null.
+  expect(pickNextVideoAfterRemoval([latest], latest.path)).toBeNull()
 })

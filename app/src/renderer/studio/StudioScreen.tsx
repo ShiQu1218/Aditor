@@ -57,7 +57,7 @@ interface StudioScreenProps {
   /** Register the same source-save/export guard used by the header for shell navigation. */
   onRegisterLeaveGuard?: (guard: () => boolean) => () => void
   /** Notify the owner even if deletion finishes after leaving the studio. */
-  onVideoRemoved?: (path: string) => void
+  onVideoRemoved?: (path: string, nextPath?: string) => void
   onOpenVideo: (path: string, request?: ProjectPlaybackRequest) => void
   playbackRequest?: ProjectPlaybackRequest
   onPlaybackRequestConsumed?: () => void
