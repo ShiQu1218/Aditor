@@ -1047,7 +1047,7 @@ fn recovery_repeats_only_segment_keyframes() {
     assert_eq!(repeat_slot(1, 1000, 60, true), 120);
     assert_eq!(repeat_slot(120, 1000, 60, true), 120);
     assert_eq!(repeat_slot(121, 1000, 60, true), 240);
-    assert_eq!(repeat_slot(961, 1000, 60, true), 999);
+    assert_eq!(repeat_slot(961, 1000, 60, true), 1000);
 }
 
 /// An encoder slower than the frame rate must stay near real time, or audio fills the muxer and stopping times out.
@@ -1216,6 +1216,31 @@ fn recovery_backlog(trials: usize) {
                         |pair| (pair[0].pts_secs + pair[0].dur_secs - pair[1].pts_secs).abs()
                             < 0.00001
                     ));
+                // Each live segment must hold its sparse frames to the segment end, or MSE playback stalls on the hole.
+                for segment in &segments {
+                    let single = dir.join("single.mp4");
+                    concatenate(&dir, std::slice::from_ref(segment), &single);
+                    let json = inspect(&single);
+                    let held: f64 = json["packets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|packet| packet["stream_index"] == 0)
+                        .map(|packet| {
+                            packet["duration_time"]
+                                .as_str()
+                                .unwrap()
+                                .parse::<f64>()
+                                .unwrap()
+                        })
+                        .sum();
+                    assert!(
+                        (held - segment.dur_secs).abs() < 0.02,
+                        "segment {} holds {held} of {} seconds",
+                        segment.seq,
+                        segment.dur_secs
+                    );
+                }
                 let combined = dir.join("backlog.mp4");
                 concatenate(&dir, &segments, &combined);
                 let json = inspect(&combined);

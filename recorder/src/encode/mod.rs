@@ -612,14 +612,14 @@ impl Drop for SegmentWriter {
 fn frame_tick(slot: i64, fps: u32) -> i64 {
     ((slot as i128 * 10_000_000) / fps as i128) as i64
 }
-/// Next slot for repeating the previous frame while the timeline is behind `target`.
+/// Next slot for repeating the previous frame before the captured frame at `target`; `target` means no repeat is needed.
 /// Recovery only writes the keyframe slots that segments split on; repeats in between carry no new image.
 fn repeat_slot(next_slot: i64, target: i64, fps: u32, recovering: bool) -> i64 {
     if !recovering {
         return next_slot;
     }
     let segment = i64::from(fps) * 2;
-    ((next_slot + segment - 1) / segment * segment).min(target - 1)
+    ((next_slot + segment - 1) / segment * segment).min(target)
 }
 fn encode_frame(
     encoder: &Encoder,
@@ -785,18 +785,34 @@ fn run_worker(
                         recovering |= job.slot.max(now) - next_slot > i64::from(fps) * 2;
                         // Long stalls use sparse video; never replay seconds of duplicate GPU work.
                         let slot = repeat_slot(next_slot, job.slot, fps, recovering);
-                        encode_frame(encoder, muxer, &last.frame, slot, next_slot, fps, &counts)?;
                         counts
                             .dropped
                             .fetch_add((slot - next_slot) as u64, Ordering::Relaxed);
-                        next_slot = slot + 1;
-                        counts.worker_stage.store(3, Ordering::Relaxed);
-                        if !audio_backlog || pending_audio.is_some() {
-                            advance_audio(audio, muxer, pending_audio.as_ref(), next_slot, fps)?;
+                        if slot < job.slot {
+                            encode_frame(
+                                encoder,
+                                muxer,
+                                &last.frame,
+                                slot,
+                                next_slot,
+                                fps,
+                                &counts,
+                            )?;
+                            next_slot = slot + 1;
+                            counts.worker_stage.store(3, Ordering::Relaxed);
+                            if !audio_backlog || pending_audio.is_some() {
+                                advance_audio(
+                                    audio,
+                                    muxer,
+                                    pending_audio.as_ref(),
+                                    next_slot,
+                                    fps,
+                                )?;
+                            }
+                            // Drain audio between duplicate frames before silence can replace queued samples.
+                            pending = Some(job);
+                            continue;
                         }
-                        // Drain audio between duplicate frames before silence can replace queued samples.
-                        pending = Some(job);
-                        continue;
                     }
                 }
                 encode_frame(

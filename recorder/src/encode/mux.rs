@@ -350,7 +350,15 @@ impl Muxer {
             .map(|pending| packet_bytes(std::slice::from_ref(&pending.packet)))
             .sum();
         current.sort_by_key(|p| (p.ticks, !p.video));
-        ensure!(current.iter().any(|p| p.video), "Segment contains no video frames");
+        let last = current.iter().rfind(|p| p.video).context("Segment contains no video frames")?;
+        // Recovery leaves gaps between frames; hold the last one to the segment end so live playback sees no buffer hole.
+        // SAFETY: The packet and its stream belong to this muxer; push rescaled its timestamps to the stream time_base.
+        unsafe {
+            let packet = &mut *last.packet.0;
+            let base = (**(*self.context).streams.add(packet.stream_index as usize)).time_base;
+            packet.duration = (i128::from(end - last.ticks) * i128::from(base.den)
+                / (10_000_000 * i128::from(base.num))) as i64;
+        }
         // SAFETY: Each packet has a valid stream_index; frag_custom completes a fragment with a null packet.
         unsafe {
             for p in current {
