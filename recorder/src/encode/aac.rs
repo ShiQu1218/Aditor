@@ -66,11 +66,17 @@ impl Audio {
         let packets = self.advance(target.min(self.written + 24_000))?;
         Ok((packets, self.written >= target))
     }
-    pub fn catch_up(&mut self, video_pts: i64) -> Result<Vec<Packet>> {
+    /// Fill silence behind the video in the same bounded batches as `prepare`; call again until it reports ready.
+    /// `queued_pts` is the next real audio block, which silence must never replace.
+    pub fn catch_up(
+        &mut self,
+        video_pts: i64,
+        queued_pts: Option<i64>,
+    ) -> Result<(Vec<Packet>, bool)> {
         // Leave the mixer's source wait plus 100 ms for its block and thread scheduling.
         let delay = AUDIO_SOURCE_GRACE_FRAMES + i64::from(AUDIO_RATE / 10);
-        let target = (i128::from(video_pts) * i128::from(AUDIO_RATE) / 10_000_000) as i64;
-        self.advance((target - delay).max(0))
+        let target = video_pts - delay * 10_000_000 / i64::from(AUDIO_RATE);
+        self.prepare(queued_pts.map_or(target, |pts| target.min(pts)))
     }
     pub fn advance(&mut self, target: i64) -> Result<Vec<Packet>> {
         ensure!(
@@ -166,7 +172,7 @@ mod tests {
             (AUDIO_SOURCE_GRACE_FRAMES + block_frames) * 10_000_000 / i64::from(AUDIO_RATE);
         for block in 0..100 {
             let pts = block * 100_000;
-            audio.catch_up(pts + mixer_delay + 300_000).unwrap();
+            audio.catch_up(pts + mixer_delay + 300_000, None).unwrap();
             audio.push(&[0.5; 960], pts).unwrap();
             assert_eq!(audio.written, (block + 1) * block_frames);
         }
@@ -176,11 +182,22 @@ mod tests {
     #[test]
     fn missing_audio_still_catches_up_after_the_mixer_deadline() {
         let mut audio = Audio::new().unwrap();
-        assert!(!audio.catch_up(5_000_000).unwrap().is_empty());
+        assert!(!audio.catch_up(5_000_000, None).unwrap().0.is_empty());
         assert_eq!(audio.written, 9_600);
         audio.push(&[0.5; 960], 2_000_000).unwrap();
         assert_eq!(audio.written, 10_080);
         audio.finish(5_000_000).unwrap();
+    }
+
+    #[test]
+    fn catch_up_never_replaces_the_next_queued_block() {
+        let mut audio = Audio::new().unwrap();
+        while !audio.catch_up(100_000_000, Some(20_000_000)).unwrap().1 {}
+        assert_eq!(audio.written, 2 * 48_000);
+        // A gap above the single-call silence limit is filled in batches instead of failing the recording.
+        while !audio.catch_up(100_000_000, None).unwrap().1 {}
+        assert_eq!(audio.written, 10 * 48_000 - 14_400);
+        audio.finish(100_000_000).unwrap();
     }
 
     #[test]

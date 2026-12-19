@@ -121,6 +121,8 @@ struct Counts {
     error: OnceLock<String>,
     #[cfg(test)]
     encode_micros: Mutex<Vec<u64>>,
+    #[cfg(test)]
+    encode_delay_ms: AtomicU64,
 }
 impl Counts {
     fn diagnostics(&self) -> String {
@@ -610,6 +612,15 @@ impl Drop for SegmentWriter {
 fn frame_tick(slot: i64, fps: u32) -> i64 {
     ((slot as i128 * 10_000_000) / fps as i128) as i64
 }
+/// Next slot for repeating the previous frame while the timeline is behind `target`.
+/// Recovery only writes the keyframe slots that segments split on; repeats in between carry no new image.
+fn repeat_slot(next_slot: i64, target: i64, fps: u32, recovering: bool) -> i64 {
+    if !recovering {
+        return next_slot;
+    }
+    let segment = i64::from(fps) * 2;
+    ((next_slot + segment - 1) / segment * segment).min(target - 1)
+}
 fn encode_frame(
     encoder: &Encoder,
     muxer: &mut mux::MuxWorker,
@@ -637,6 +648,10 @@ fn encode_frame(
     counts.worker_stage.store(1, Ordering::Relaxed);
     #[cfg(test)]
     let started = std::time::Instant::now();
+    #[cfg(test)]
+    thread::sleep(Duration::from_millis(
+        counts.encode_delay_ms.load(Ordering::Relaxed),
+    ));
     let packets = encoder.send(Some(&frame))?;
     #[cfg(test)]
     {
@@ -762,25 +777,22 @@ fn run_worker(
             if job.slot >= next_slot {
                 if let Some(last) = &previous {
                     if next_slot < job.slot {
-                        recovering |= job.slot - next_slot > i64::from(fps) * 2;
+                        // Queued frames can each have a short gap while the timeline falls far behind a slow encoder,
+                        // so compare with the wall clock too; otherwise audio piles up waiting for the next segment.
+                        let now = anchor.map_or(job.slot, |(started, slot)| {
+                            slot + (started.elapsed().as_secs_f64() * fps as f64) as i64
+                        });
+                        recovering |= job.slot.max(now) - next_slot > i64::from(fps) * 2;
                         // Long stalls use sparse video; never replay seconds of duplicate GPU work.
-                        let slot = if recovering {
-                            (next_slot + i64::from(fps / 2)).min(job.slot - 1).min(
-                                ((next_slot + i64::from(fps) * 2 - 1) / (i64::from(fps) * 2))
-                                    * i64::from(fps)
-                                    * 2,
-                            )
-                        } else {
-                            next_slot
-                        };
+                        let slot = repeat_slot(next_slot, job.slot, fps, recovering);
                         encode_frame(encoder, muxer, &last.frame, slot, next_slot, fps, &counts)?;
                         counts
                             .dropped
                             .fetch_add((slot - next_slot) as u64, Ordering::Relaxed);
                         next_slot = slot + 1;
                         counts.worker_stage.store(3, Ordering::Relaxed);
-                        if !audio_backlog {
-                            advance_audio(audio, muxer, next_slot, fps)?;
+                        if !audio_backlog || pending_audio.is_some() {
+                            advance_audio(audio, muxer, pending_audio.as_ref(), next_slot, fps)?;
                         }
                         // Drain audio between duplicate frames before silence can replace queued samples.
                         pending = Some(job);
@@ -800,8 +812,8 @@ fn run_worker(
                 next_slot = job.slot + 1;
                 previous = Some(job.surface);
                 counts.worker_stage.store(3, Ordering::Relaxed);
-                if !audio_backlog {
-                    advance_audio(audio, muxer, next_slot, fps)?;
+                if !audio_backlog || pending_audio.is_some() {
+                    advance_audio(audio, muxer, pending_audio.as_ref(), next_slot, fps)?;
                 }
             } else {
                 counts.dropped.fetch_add(1, Ordering::Relaxed);
@@ -827,6 +839,7 @@ fn run_worker(
         }
     }
     muxer.push(tail, true)?;
+    advance_audio(audio, muxer, None, next_slot, fps)?;
     if let Some(audio) = audio.as_mut() {
         muxer.push(
             audio
@@ -841,17 +854,21 @@ fn run_worker(
 fn advance_audio(
     audio: &mut Option<aac::Audio>,
     muxer: &mut mux::MuxWorker,
+    queued: Option<&AudioJob>,
     next_slot: i64,
     fps: u32,
 ) -> Result<()> {
     if let Some(audio) = audio {
-        // Use the last frame's start, not its future end; keep filling incrementally during capture gaps.
-        muxer.push(
-            audio
-                .catch_up(frame_tick(next_slot - 1, fps))
-                .with_context(|| format!("Audio catch-up video_next_slot={next_slot} fps={fps}"))?,
-            false,
-        )?;
+        loop {
+            // Use the last frame's start, not its future end; keep filling incrementally during capture gaps.
+            let (silence, ready) = audio
+                .catch_up(frame_tick(next_slot - 1, fps), queued.map(|job| job.pts))
+                .with_context(|| format!("Audio catch-up video_next_slot={next_slot} fps={fps}"))?;
+            muxer.push(silence, false)?;
+            if ready {
+                break;
+            }
+        }
     }
     Ok(())
 }

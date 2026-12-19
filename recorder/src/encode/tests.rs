@@ -1040,6 +1040,53 @@ fn gpu_static_capture_keeps_cfr_and_silent_audio_running() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn recovery_repeats_only_segment_keyframes() {
+    assert_eq!(repeat_slot(7, 100, 60, false), 7);
+    assert_eq!(repeat_slot(0, 1000, 60, true), 0);
+    assert_eq!(repeat_slot(1, 1000, 60, true), 120);
+    assert_eq!(repeat_slot(120, 1000, 60, true), 120);
+    assert_eq!(repeat_slot(121, 1000, 60, true), 240);
+    assert_eq!(repeat_slot(961, 1000, 60, true), 999);
+}
+
+/// An encoder slower than the frame rate must stay near real time, or audio fills the muxer and stopping times out.
+#[test]
+fn gpu_slow_encoder_keeps_the_timeline_near_real_time() {
+    let _guard = GPU_TEST.lock().unwrap();
+    let gpu = Gpu::create().unwrap();
+    let dir = temp_dir();
+    let mut video = params(Codec::Hevc);
+    video.encoder = "hevc_nvenc".into();
+    let (tx, rx) = mpsc::channel();
+    let writer = SegmentWriter::open(&gpu, &dir, video, true, tx).unwrap();
+    writer.counts.encode_delay_ms.store(100, Ordering::Relaxed);
+    let (source, _view) = texture(&gpu, (1280, 720));
+    let started = Instant::now();
+    let mut audio_blocks = 0;
+    while started.elapsed() < Duration::from_secs(12) {
+        let pts = started.elapsed().as_nanos() as i64 / 100;
+        writer.push_video(&source, 1280, 720, pts);
+        while audio_blocks * 100_000 < pts {
+            writer.push_audio(&[0.2; 960], audio_blocks * 100_000);
+            audio_blocks += 1;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let draining = Instant::now();
+    writer.finish().unwrap();
+    let drained = draining.elapsed();
+    let segments: Vec<_> = rx.try_iter().collect();
+    let duration: f64 = segments.iter().map(|segment| segment.dur_secs).sum();
+    // Closing holds the last frame until the drain ends, so the video may extend by at most that long.
+    assert!(
+        (11.7..12.3 + drained.as_secs_f64()).contains(&duration),
+        "duration={duration} drained={drained:?}"
+    );
+    assert!(drained < Duration::from_secs(5), "drained={drained:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Synthetic seven-second capture/worker backlog; no desktop capture or microphone access.
 #[test]
 #[ignore = "manual before/after recovery measurement"]
