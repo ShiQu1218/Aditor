@@ -8,7 +8,7 @@ use std::{
 };
 
 use windows::core::Interface;
-use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
+use windows::Win32::Graphics::Direct3D11::*;
 
 use super::*;
 

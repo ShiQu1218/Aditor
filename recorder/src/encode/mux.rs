@@ -97,7 +97,7 @@ impl MuxWorker {
             let reserved = self
                 .counts
                 .mux_bytes
-                .fetch_update(
+                .try_update(
                     std::sync::atomic::Ordering::Relaxed,
                     std::sync::atomic::Ordering::Relaxed,
                     |queued| {
