@@ -576,7 +576,8 @@ export class RecordingSessionService implements RecordingService {
         try {
           await this.attachObs(current, settings)
         } catch (error) {
-          this.reportFailure('obs_start_failed', error)
+          // OBS not open yet is a user state, not a failure; the reattach loop treats it the same way.
+          if (!obsUnreachable(error)) this.reportFailure('obs_start_failed', error)
           const retry = !settings.obsFallbackBuiltin && obsUnreachable(error)
           this.notice('warning', tr('{message}；{fallback}', { message: (error as Error).message, fallback: settings.obsFallbackBuiltin ? tr('本次改用內建錄影器')
             : retry ? tr('先執行即時偵測，OBS 開啟後會自動接上') : tr('本次僅執行即時偵測') }))
