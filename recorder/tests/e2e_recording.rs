@@ -329,7 +329,7 @@ impl Mapping {
                 let banner = self.copy(offset + 24, 96 * 48 * 3);
                 fence(Ordering::Acquire);
                 if end == seq && self.seq(offset) == seq
-                    && banner.chunks_exact(3).all(|p| p[0] < 8 && p[1] < 8 && p[2] > 247)
+                    && banner.as_chunks::<3>().0.iter().all(|p| p[0] < 8 && p[1] < 8 && p[2] > 247)
                 {
                     assert!(pts >= 0);
                     assert_eq!((self.u32(36), self.u32(40)), (640, 360));

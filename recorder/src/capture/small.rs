@@ -339,7 +339,7 @@ impl Drop for Mapped<'_> {
 }
 
 fn convert_row(row: &[u8], gray: bool, output: &mut Vec<u8>) {
-    for bgra in row.chunks_exact(4) {
+    for bgra in row.as_chunks::<4>().0 {
         if gray {
             output.push(
                 ((299 * bgra[2] as u32 + 587 * bgra[1] as u32 + 114 * bgra[0] as u32) / 1000) as u8,

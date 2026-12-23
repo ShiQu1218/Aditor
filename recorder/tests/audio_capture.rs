@@ -138,9 +138,9 @@ fn play_tone(stop: &AtomicBool, ready: &mpsc::SyncSender<Result<(), String>>) ->
             let samples = unsafe {
                 std::slice::from_raw_parts_mut(data.cast::<f32>(), available as usize * 2)
             };
-            for pair in samples.chunks_exact_mut(2) {
+            for pair in samples.as_chunks_mut::<2>().0 {
                 let value = (std::f32::consts::TAU * (phase % 48) as f32 / 48.0).sin() * 0.1;
-                pair.copy_from_slice(&[value, value]);
+                *pair = [value, value];
                 phase += 1;
             }
             // SAFETY: All obtained frames are populated; balance GetBuffer above.
