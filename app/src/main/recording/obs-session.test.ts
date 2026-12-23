@@ -215,8 +215,10 @@ describe('OBS recording lifecycle', () => {
     // Reserve a port, then leave it closed so OBS is unreachable when the session starts.
     const probe = await fakeObs(); const port = probe.port; await probe.close()
     const r = await rig({ port } as Awaited<ReturnType<typeof fakeObs>>, false)
+    r.deps.onDiagnostic = vi.fn()
     expect(await r.service.startManual()).toBe(true)
     expect(r.service.status()).toMatchObject({ backend: 'obs', detectionOnly: true })
+    expect(r.deps.onDiagnostic).not.toHaveBeenCalled()
     const server = await fakeObs({ port }); cleanup.push(server.close)
     await waitFor(() => server.calls.includes('StartRecord'))
     await waitFor(() => r.service.status().detectionOnly === false)
@@ -230,6 +232,15 @@ describe('OBS recording lifecycle', () => {
     expect(meta.recordStartedAt).toBeGreaterThanOrEqual(Date.parse(session.started_at))
     await r.service.stopManual()
     expect(server.calls).toContain('StopRecord')
+  })
+  it('does not report a closed OBS as a failure when falling back to the built-in recorder', async () => {
+    const probe = await fakeObs(); const port = probe.port; await probe.close()
+    const r = await rig({ port } as Awaited<ReturnType<typeof fakeObs>>, true)
+    r.deps.onDiagnostic = vi.fn()
+    expect(await r.service.startManual()).toBe(true)
+    expect(r.service.status().backend).toBe('builtin')
+    expect(r.deps.onDiagnostic).not.toHaveBeenCalled()
+    await r.service.stopManual()
   })
   it('stops trying to attach OBS once the session ends', async () => {
     const probe = await fakeObs(); const port = probe.port; await probe.close()
