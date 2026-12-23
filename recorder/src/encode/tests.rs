@@ -408,7 +408,7 @@ fn record(
         );
         let samples: Vec<_> = sound
             .stdout
-            .chunks_exact(8)
+            .as_chunks::<8>().0.iter()
             .map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()))
             .collect();
         let interval = &samples[4800..48_000];
@@ -971,8 +971,8 @@ fn gpu_static_capture_catchup_preserves_queued_audio() {
     );
     let samples: Vec<_> = sound
         .stdout
-        .chunks_exact(4)
-        .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+        .as_chunks::<4>().0.iter()
+        .map(|sample| f32::from_le_bytes(*sample))
         .collect();
     let interval = &samples[24_000..52_800];
     let rms =
@@ -1035,8 +1035,8 @@ fn gpu_static_capture_keeps_cfr_and_silent_audio_running() {
     assert!(silence.status.success());
     assert!(silence
         .stdout
-        .chunks_exact(4)
-        .all(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() < 0.0001));
+        .as_chunks::<4>().0.iter()
+        .all(|s| f32::from_le_bytes(*s).abs() < 0.0001));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1287,8 +1287,8 @@ fn recovery_backlog(trials: usize) {
                 if case == "audio_gap" {
                     let samples: Vec<f32> = decoded
                         .stdout
-                        .chunks_exact(4)
-                        .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
+                        .as_chunks::<4>().0.iter()
+                        .map(|s| f32::from_le_bytes(*s))
                         .collect();
                     let tail = &samples[672_000..678_000];
                     let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();

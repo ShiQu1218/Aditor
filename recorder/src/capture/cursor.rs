@@ -933,7 +933,7 @@ mod tests {
                     mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize),
                     desc.Width as usize * 4,
                 );
-                pixels.extend(row.chunks_exact(4).map(|p| [p[2], p[1], p[0], p[3]]));
+                pixels.extend(row.as_chunks::<4>().0.iter().map(|p| [p[2], p[1], p[0], p[3]]));
             }
             gpu.context.Unmap(&staging, 0);
             pixels

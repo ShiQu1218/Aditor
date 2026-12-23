@@ -291,7 +291,7 @@ fn assert_color(bytes: &[u8], bgr: [u8; 3], width: usize, height: usize) {
     assert_eq!(bytes.len(), width * height * 3);
     // Skip edge pixels affected by scaling filters while checking a complete central row of each block.
     for pixel in
-        bytes[(height / 2 * width + 8) * 3..(height / 2 * width + width - 8) * 3].chunks_exact(3)
+        bytes[(height / 2 * width + 8) * 3..(height / 2 * width + width - 8) * 3].as_chunks::<3>().0
     {
         for (actual, expected) in pixel.iter().zip(bgr) {
             assert!(
