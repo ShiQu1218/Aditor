@@ -1,9 +1,11 @@
+import { isSessionEnding } from './session-end'
 import fs from 'fs'
 import path from 'path'
 import { tr } from '../shared/locale'
 
 /** Leave PATH lookup to spawn; only absolute application binaries can be checked here. */
 export function checkExecutable(command: string): void {
+  if (isSessionEnding()) throw Object.assign(new Error('Windows is ending the session'), { code: 'SESSION_ENDING' })
   if (path.isAbsolute(command) && !fs.statSync(command).isFile()) {
     throw Object.assign(new Error('Executable is not a file'), { code: 'ENOENT' })
   }

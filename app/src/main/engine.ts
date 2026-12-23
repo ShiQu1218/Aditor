@@ -10,6 +10,8 @@ const STDERR_TAIL_CHARS = 1000
 /** Windows STATUS_DLL_INIT_FAILED: the loader failed before the engine could run. Usually transient. */
 const TRANSIENT_STARTUP_EXIT_CODE = 0xC0000142
 const STARTUP_RETRY_MS = 500
+/** Windows DBG_TERMINATE_PROCESS: ended by the system at sign-out or shutdown, or by security software. */
+const TERMINATED_BY_SYSTEM_EXIT_CODE = 0x40010004
 
 /** Replace the user's home directory (and any X:\Users\name path) with ~ so error text is safe to show and copy. */
 export function redactHome(text: string): string {
@@ -275,7 +277,8 @@ export class EngineClient extends EventEmitter {
 
     this.emit('crash')
 
-    if (this.crashTimes.length < this.maxCrashesInWindow) {
+    // A process started while Windows signs out cannot load, and this exit can precede the session-end message; the next request relaunches.
+    if (_code !== TERMINATED_BY_SYSTEM_EXIT_CODE && this.crashTimes.length < this.maxCrashesInWindow) {
       // Auto restart
       this._spawn().catch(() => {})
     }

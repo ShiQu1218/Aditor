@@ -1,3 +1,5 @@
+import { isSessionEnding } from '../session-end'
+import { checkExecutable } from '../child-spawn'
 import { execFile } from 'child_process'
 import { GAMES, GAME_IDS, type GameId } from '../../shared/games'
 import type { AditorrecClient } from './aditorrec-client'
@@ -45,6 +47,7 @@ async function queryGame(game: GameId): Promise<GameProcess | null> {
 
 function runTasklist(game: GameId): Promise<GameProcess | null> {
   return new Promise((resolve, reject) => {
+    checkExecutable('tasklist')
     execFile('tasklist', ['/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${GAMES[game].tasklistImageFilter}`],
       { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
         if (error) reject(error)
@@ -67,6 +70,8 @@ export async function findGameProcess(): Promise<GameProcess | null> {
 
 const GAME_IMAGE_PREFIXES = GAME_IDS.map((id) => GAMES[id].imagePrefix)
 const RECORDER_QUERY_FAILURE_LIMIT = 3
+/** Windows may end the idle recorder at shutdown before it tells Aditor; wait for that message before relaunching. */
+export const RECORDER_RELAUNCH_DELAY_MS = 5_000
 
 function pickGameProcess(processes: ReadonlyArray<{ name: string; pid: number }>): GameProcess | null {
   for (const game of GAME_IDS) {
@@ -86,13 +91,18 @@ export function createRecorderGameQuery(
   let client: AditorrecClient | null = null
   let failures = 0
   let generation = 0
+  let exited = false
   let inflight: Promise<GameProcess | null> | null = null
 
   const connect = (): AditorrecClient => {
     if (client) return client
     const made = makeClient()
     // A recorder that exits between polls is replaced, so the relaunch starts with fresh client state.
-    made.once('crash', () => { if (client === made) client = null })
+    made.once('crash', () => {
+      if (client !== made) return
+      client = null
+      exited = true
+    })
     return (client = made)
   }
 
@@ -100,6 +110,11 @@ export function createRecorderGameQuery(
     // shortcut: stop querying the recorder after 3 consecutive failures until close(); upgrade if live recorder recovery is added
     if (failures >= RECORDER_QUERY_FAILURE_LIMIT) return fallback()
     const gen = generation
+    if (exited) {
+      exited = false
+      await new Promise((resolve) => setTimeout(resolve, RECORDER_RELAUNCH_DELAY_MS))
+      if (gen !== generation) return null
+    }
     const active = connect()
     try {
       const list = await active.processes(GAME_IMAGE_PREFIXES)
@@ -191,19 +206,22 @@ export class GameWatcher<T> {
 
   private async poll(generation: number): Promise<void> {
     try {
+      // The hold expires if the shutdown is cancelled; reporting no game here would finish a recording.
+      if (isSessionEnding()) return
       const value = await this.find()
-      if (!this.running || generation !== this.generation) return
+      if (!this.running || generation !== this.generation || isSessionEnding()) return
       const firstPoll = this.count === 0
       this.count = this.same(value, this.candidate) ? Math.min(this.count + 1, 2) : 1
       this.candidate = value
       // Report startup presence immediately; debounce later transitions while retaining stable poll notifications.
       if (firstPoll || this.count >= 2) this.changed(value)
     } catch (error) {
-      if (this.running && generation === this.generation) this.failed(error)
-    }
-    if (this.running && generation === this.generation) {
-      this.timer = setTimeout(() => void this.poll(generation), this.interval)
-      this.timer.unref()
+      if (this.running && generation === this.generation && !isSessionEnding()) this.failed(error)
+    } finally {
+      if (this.running && generation === this.generation) {
+        this.timer = setTimeout(() => void this.poll(generation), this.interval)
+        this.timer.unref()
+      }
     }
   }
 }

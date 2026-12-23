@@ -1,3 +1,4 @@
+import { checkExecutable } from '../child-spawn'
 import fs from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
@@ -551,6 +552,7 @@ export function gameMetadataArgs(config: { gameAspect?: string | null; game?: Ga
 }
 
 async function remux(ffmpeg: string, files: string[], output: string, config: SessionSnapshot): Promise<void> {
+  checkExecutable(ffmpeg)
   const proc = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'mp4', '-i', 'pipe:0',
     '-map', '0', '-c', 'copy', ...gameMetadataArgs(config), output],
   { windowsHide: true, stdio: 'pipe' })

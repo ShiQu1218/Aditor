@@ -366,3 +366,39 @@ describe('Game process detection', () => {
     expect(find).toHaveBeenCalledOnce()
   })
 })
+
+it('pauses polls without reporting a missing game, then resumes after expiry', async () => {
+  const { holdForSessionEnd, SESSION_END_HOLD_MS } = await import('../session-end')
+  vi.useFakeTimers({ now: Date.now() - 120_000 })
+  const find = vi.fn().mockResolvedValue('game')
+  const changed = vi.fn()
+  const failed = vi.fn()
+  const watcher = new GameWatcher(find, 3000, changed, failed)
+  holdForSessionEnd()
+  watcher.start()
+  try {
+    await vi.advanceTimersByTimeAsync(SESSION_END_HOLD_MS - 1)
+    expect(find).not.toHaveBeenCalled()
+    expect(changed).not.toHaveBeenCalled()
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(find).toHaveBeenCalledOnce()
+    expect(changed).toHaveBeenCalledWith('game')
+  } finally {
+    watcher.stop()
+    vi.advanceTimersByTime(SESSION_END_HOLD_MS)
+  }
+})
+
+it('does not start another tasklist after a query already in flight completes', async () => {
+  const { holdForSessionEnd, SESSION_END_HOLD_MS } = await import('../session-end')
+  vi.useFakeTimers({ now: Date.now() - 60_000 })
+  tasklist.mockReset()
+  const pending = findGameProcess()
+  holdForSessionEnd()
+  tasklist.mock.calls[0][3](null, '')
+  try {
+    await expect(pending).rejects.toMatchObject({ code: 'SESSION_ENDING' })
+    expect(tasklist).toHaveBeenCalledOnce()
+  } finally { vi.advanceTimersByTime(SESSION_END_HOLD_MS) }
+})

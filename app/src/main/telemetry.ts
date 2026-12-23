@@ -1,3 +1,4 @@
+import { isSessionEnding } from './session-end'
 import { app, ipcMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -284,7 +285,7 @@ export function reportChildDiagnostic(diagnostic: ChildDiagnostic): string | und
   const reportable = service ? Object.hasOwn(RECORDING_SERVICE_ERRORS, diagnostic.code) : REPORTABLE_CODES.has(diagnostic.code) || warning
   if (!allowed || !started || !reportable) return
   // Killed from outside (Task Manager, debugger, console close): not a fault we can fix, and it would only add noise.
-  if (isExternalTermination(diagnostic)) return
+  if (isSessionEnding() || isExternalTermination(diagnostic)) return
   try {
     const now = Date.now()
     const detail = diagnostic.exception as { type?: unknown; frames?: unknown } | undefined

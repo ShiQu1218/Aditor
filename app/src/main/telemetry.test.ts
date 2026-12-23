@@ -546,3 +546,16 @@ describe('child diagnostics', () => {
     expect(fake.captureEvent).toHaveBeenCalledTimes(1)
   })
 })
+
+it('suppresses child diagnostics during session end and resumes after expiry', async () => {
+  vi.useFakeTimers({ now: Date.now() - 120_000 })
+  const { initializeTelemetry, reportChildDiagnostic } = await import('./telemetry')
+  const { holdForSessionEnd, SESSION_END_HOLD_MS } = await import('./session-end')
+  initializeTelemetry(true)
+  holdForSessionEnd()
+  try {
+    expect(reportChildDiagnostic(diagnostic())).toBeUndefined()
+    expect(fake.captureEvent).not.toHaveBeenCalled()
+  } finally { vi.advanceTimersByTime(SESSION_END_HOLD_MS) }
+  expect(reportChildDiagnostic(diagnostic())).toBe('test-event')
+})

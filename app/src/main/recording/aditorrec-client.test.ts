@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { AditorrecClient, HELLO_TIMEOUT_MS, LAUNCH_TIMEOUT_MS, PROCESSES_TIMEOUT_MS, RecorderError, recorderTags } from './aditorrec-client'
-import { createRecorderGameQuery } from './game-watcher'
+import { createRecorderGameQuery, RECORDER_RELAUNCH_DELAY_MS } from './game-watcher'
 import { fakeCommand, tempRoot } from './test-support'
 import { LOCALES, setActiveLocale, tr } from '../../shared/locale'
 
@@ -383,7 +383,7 @@ describe('createRecorderGameQuery', () => {
     expect(fallback).not.toHaveBeenCalled()
   })
 
-  it('replaces a recorder that exits between polls with a new client', async () => {
+  it('replaces a recorder that exits between polls with a new client after a delay', async () => {
     const created: AditorrecClient[] = []
     const query = createRecorderGameQuery(() => {
       const c = new AditorrecClient(fakeCommand('normal', {
@@ -398,7 +398,12 @@ describe('createRecorderGameQuery', () => {
     const crashed = new Promise((resolve) => created[0].once('crash', resolve))
     process.kill(created[0].pid!)
     await crashed
-    await expect(query.find()).resolves.toEqual({ game: 'apex', pid: 321 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const relaunched = query.find()
+    await vi.advanceTimersByTimeAsync(RECORDER_RELAUNCH_DELAY_MS - 1)
+    expect(created).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(relaunched).resolves.toEqual({ game: 'apex', pid: 321 })
     expect(created).toHaveLength(2)
     await query.close()
   })

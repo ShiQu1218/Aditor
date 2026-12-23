@@ -194,3 +194,23 @@ test('export with the real ffmpeg: quick lossless export finishes and leaves one
     fs.rmSync(outDir, { recursive: true, force: true })
   }
 })
+
+test('session end saves the project and exits with default tray settings', async ({ launch, videos }) => {
+  const app = await launch()
+  const { page, electronApp } = app
+  const proc = electronApp.process()
+  await importAndAnalyze(page, [videos.videos[0].path], ['E2E clip A'])
+  await openStudio(page, 'E2E clip A')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.pclip')).toHaveCount(1)
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].emit('query-session-end', { preventDefault() {} })
+  })
+  const saved = await waitProjectFileOffline(app.projectsDir, 1)
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].emit('session-end', { preventDefault() {} })
+  }).catch(() => undefined)
+  await expect.poll(() => proc.exitCode, { timeout: 10_000 }).toBe(0)
+  const project = JSON.parse(fs.readFileSync(path.join(app.projectsDir, saved.id + '.json'), 'utf8'))
+  expect(project.items).toHaveLength(1)
+})

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron'
+import { watchSessionEnd } from './session-end'
 import { createAppQuitGuard } from './quit-guard'
 import { delimiter, join, resolve } from 'path'
 import { EngineClient } from './engine'
@@ -34,6 +35,7 @@ if (e2e?.appData) process.env.APPDATA = e2e.appData
 app.setPath('userData', chromiumUserDataDir())
 
 let mainWindow: BrowserWindow | null = null
+let sessionWindow: BaseWindow | null = null
 let engineClient: EngineClient | null = null
 let library: Library | null = null
 let queue: AnalysisQueue | null = null
@@ -56,6 +58,12 @@ let openRequested = !process.argv.includes('--hidden')
 /** Maximum time to wait before closing the window when the renderer does not respond to flush. */
 const CLOSE_FLUSH_TIMEOUT_MS = 1500
 
+function endSession(): void {
+  try { library?.flush() }
+  catch (error) { console.error('Failed to flush library at session end:', error) }
+  finally { app.exit(0) }
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -73,6 +81,15 @@ function createWindow(): void {
     }
   })
 
+  watchSessionEnd(mainWindow, {
+    onQuery: () => {
+      if (rendererAlive()) win.webContents.send('projects:flushRequest')
+    },
+    onEnd: endSession
+  })
+  // Any remaining window would keep window-all-closed from firing.
+  sessionWindow?.destroy()
+  sessionWindow = null
   applyWindowSecurity(mainWindow.webContents)
 
   // Ask the renderer to immediately save the latest project before closing (a second safeguard beyond beforeunload's sendSync).
@@ -350,6 +367,9 @@ if (!app.requestSingleInstanceLock()) {
   initializeTelemetry(startupSettings.telemetryEnabled)
   app.on('second-instance', showMainWindow)
   app.whenReady().then(async () => {
+    // Only windows receive the session-end messages, and a --hidden launch has none until the user opens Aditor.
+    sessionWindow = new BaseWindow({ show: false })
+    watchSessionEnd(sessionWindow, { onEnd: endSession })
     try {
       await initEngineAndServices()
     } catch (error) {
