@@ -355,6 +355,46 @@ async function presentEntries(dir: string, entries: readonly IndexEntry[]): Prom
   return { present, missing: entries.length - present.length }
 }
 
+/** A fragment cut off mid-write ends inside a box or is zero-filled; FFmpeg can exit 0 on it with no frames in the output. */
+async function isWholeFragment(file: string): Promise<boolean> {
+  const handle = await fs.promises.open(file, 'r')
+  try {
+    const { size } = await handle.stat()
+    const header = Buffer.alloc(16)
+    const types = new Set<string>()
+    let offset = 0
+    while (offset + 8 <= size) {
+      await handle.read(header, 0, header.length, offset)
+      const short = header.readUInt32BE(0)
+      const length = short === 1 ? Number(header.readBigUInt64BE(8)) : short
+      if (length < 8) return false
+      types.add(header.toString('latin1', 4, 8))
+      offset += length
+    }
+    return offset === size && types.has('moof') && types.has('mdat')
+  } finally { await handle.close() }
+}
+
+/**
+ * The indexed segments, or, when the index was lost, the whole segments on disk (with no timeline: pts and dur are 0).
+ * A cut-off last segment is left out; a damaged earlier one yields no entries, so nothing gets deleted after a partial output.
+ */
+async function recordedEntries(dir: string): Promise<{ entries: IndexEntry[]; unindexed: boolean; footage: boolean }> {
+  const indexed = await readIndex(dir)
+  if (indexed.length) return { entries: indexed, unindexed: false, footage: true }
+  const seqs = (await fs.promises.readdir(dir)).flatMap((name) => /^seg_(\d{6,})\.m4s$/.exec(name)?.[1] ?? [])
+    .map(Number).sort((a, b) => a - b)
+  const filled: number[] = []
+  // The recorder opens a segment file before writing its first frame; an empty one holds no footage.
+  for (const seq of seqs) if ((await fs.promises.lstat(segmentPath(dir, seq))).size > 0) filled.push(seq)
+  const entries: IndexEntry[] = []
+  for (const [i, seq] of filled.entries()) {
+    if (await isWholeFragment(segmentPath(dir, seq))) entries.push({ seq, pts: 0, dur: 0 })
+    else if (i < filled.length - 1) return { entries: [], unindexed: true, footage: true }
+  }
+  return { entries, unindexed: true, footage: filled.length > 0 }
+}
+
 function reportMissing(deps: RecordingDeps, missing: number, output: string): void {
   if (missing <= 0) return
   const message = tr('有 {count} 個錄影段落檔案遺失（可能被防毒或同步程式移除），已略過缺少的部分並輸出：{output}',
@@ -564,28 +604,24 @@ export async function finalizeSession(dir: string, deps: RecordingDeps): Promise
       // The reserved part was deleted before publication: drop the marker and finalize again from the segments below.
       await unlinkWithRetry(markerPath)
       marker = null
-    } else if (await outputLostWithSegments(dir, marker.outputPath, await readIndex(dir))) {
+    } else if (await outputLostWithSegments(dir, marker.outputPath, (await recordedEntries(dir)).entries)) {
       await unlinkWithRetry(markerPath)
       marker = null
     }
   }
   if (!marker) {
-    const entries = await readIndex(dir)
-    if (entries.length === 0) {
-      // The recorder opens seg_000001.m4s before the first frame; an empty file left by a capture that never started holds no footage.
-      const unindexed = (await fs.promises.readdir(dir)).filter((name) => /^seg_\d+\.m4s$/i.test(name))
-      // recording.json is written before the recorder starts and init.mp4 before its first segment, so footage missing
-      // either is the leftover of a removal interrupted before cleanup.json existed (<= v0.4.8): no video can be cut from it.
-      const cuttable = !!recording && fs.existsSync(path.join(dir, 'init.mp4'))
-      if (cuttable && (await Promise.all(unindexed.map((name) => fs.promises.lstat(path.join(dir, name))))).some((stat) => stat.size > 0)) {
-        throw recordingError('INDEX_MISSING', tr('錄影索引遺失或不完整，但仍有錄影片段，已保留工作'))
-      }
+    const { entries, unindexed, footage } = await recordedEntries(dir)
+    // recording.json is written before the recorder starts and init.mp4 before its first segment, so footage missing
+    // either is the leftover of a removal interrupted before cleanup.json existed (<= v0.4.8): no video can be cut from it.
+    if (unindexed && !(footage && recording && fs.existsSync(path.join(dir, 'init.mp4')))) {
       await removeFinishedSessionDir(dir, deps)
       return []
     }
+    if (!entries.length) throw recordingError('INDEX_MISSING', tr('錄影索引遺失或不完整，但仍有錄影片段，已保留工作'))
+    if (unindexed) deps.log?.(`index missing, building one video from ${entries.length} segment(s): ${dir}`)
     const config = await snapshot(dir, deps.getSettings().postAnalysis)
     // An interrupted live write may leave an older, non-empty match list. Preserve all available footage instead.
-    if (config.mode === 'match' && recording?.livePending !== true && !fs.existsSync(path.join(dir, 'live.json.tmp'))) {
+    if (!unindexed && config.mode === 'match' && recording?.livePending !== true && !fs.existsSync(path.join(dir, 'live.json.tmp'))) {
       const live = await readOptional<LiveFile>(path.join(dir, 'live.json'))
       const outputs = await cutMatches(dir, deps, { finishing: true })
       const matches = await readOptional<MatchMarker>(path.join(dir, 'matches.json'))
@@ -618,7 +654,8 @@ export async function finalizeSession(dir: string, deps: RecordingDeps): Promise
       await fs.promises.access(output).then(() => {
         throw recordingError('OUTPUT_EXISTS', tr('輸出影片已存在：{output}', { output }))
       }, (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-      marker = { outputPath: output, postAnalysis: config.postAnalysis, analysisQueued: false }
+      // Live events cannot be placed without a timeline, so an unindexed output is left to full analysis.
+      marker = { outputPath: output, postAnalysis: config.postAnalysis, analysisQueued: false, liveCached: unindexed }
       await writeJson(markerPath, marker)
       recorded = true
       await publishRecordingPart(part, output)

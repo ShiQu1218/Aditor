@@ -345,6 +345,32 @@ describe.skipIf(!ffmpeg)('finalization with real ffmpeg streams', () => {
     expect(fs.existsSync(dir)).toBe(false)
   })
 
+  it.each([false, true])('builds one video from whole segments when the index is lost (cut-off last segment: %s)', async (cutOff) => {
+    const base = root(); const deps = makeDeps(base); deps.ffmpegPath = ffmpeg!
+    deps.addToLibrary = vi.fn(); deps.enqueueAnalysis = vi.fn()
+    const dir = sessionDir(base); copySegments(segments, dir)
+    fs.writeFileSync(path.join(dir, 'recording.json'), JSON.stringify({ startedAt: Date.now(), postAnalysis: 'afterExit', mode: 'match' }))
+    fs.writeFileSync(path.join(dir, 'index.jsonl'), '')
+    if (cutOff) fs.writeFileSync(path.join(dir, 'seg_000099.m4s'), fs.readFileSync(path.join(dir, 'seg_000001.m4s')).subarray(0, 100))
+    const [output] = await finalizeSession(dir, deps)
+    const decoded = spawnSync(ffmpeg!, ['-v', 'error', '-i', output, '-map', '0:v', '-f', 'null', '-'],
+      { windowsHide: true, encoding: 'utf8' })
+    expect(decoded.status, decoded.stderr).toBe(0)
+    expect(deps.addToLibrary).toHaveBeenCalledWith([output])
+    expect(deps.enqueueAnalysis).toHaveBeenCalledWith(output)
+    expect(fs.existsSync(dir)).toBe(false)
+  })
+
+  it('keeps every segment when the index is lost and a segment before the last one is damaged', async () => {
+    const base = root(); const deps = makeDeps(base); deps.ffmpegPath = ffmpeg!
+    const dir = sessionDir(base); copySegments(segments, dir)
+    fs.writeFileSync(path.join(dir, 'index.jsonl'), '')
+    const first = path.join(dir, 'seg_000001.m4s')
+    fs.writeFileSync(first, Buffer.alloc(fs.statSync(first).size))
+    await expect(finalizeSession(dir, deps)).rejects.toMatchObject({ code: 'INDEX_MISSING' })
+    expect(fs.existsSync(path.join(dir, 'seg_000002.m4s'))).toBe(true)
+  })
+
   it('preserves the session when every segment of a full recording is missing', async () => {
     const base = root(); const deps = makeDeps(base); deps.ffmpegPath = ffmpeg!
     const dir = sessionDir(base); copySegments(segments, dir)
