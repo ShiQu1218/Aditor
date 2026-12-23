@@ -425,6 +425,29 @@ describe('recording service state machine', () => {
     expect(value.service.status().error).toBeNull()
   })
 
+  it('keeps waiting for the game window without using up the crash restarts', async () => {
+    vi.useFakeTimers()
+    const value = rig()
+    const gone = path.join(value.root, 'window-gone')
+    fs.writeFileSync(gone, '')
+    value.deps.recorderCommand = fakeCommand('async-window-lost', { FAKE_RECORDER_TRACE: value.trace, FAKE_WINDOW_GONE: gone })
+    value.settings.autoRecord = false
+    value.service = createRecordingService(value.deps)
+    value.service.start()
+    expect(await value.service.startManual()).toBe(false)
+    for (const [i, seconds] of [1, 2, 4, 8, 15, 15, 15].entries()) {
+      expect(commands(value, 'start')).toHaveLength(i + 1)
+      await vi.advanceTimersByTimeAsync(seconds * 1000)
+      await waitFor(() => commands(value, 'start').length === i + 2)
+      await waitFor(() => value.service.status().phase === 'idle')
+    }
+    expect(value.service.status().error).toBeNull()
+
+    fs.unlinkSync(gone)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await waitFor(() => commands(value, 'start').length === 9 && value.service.status().phase === 'recording')
+  }, 15000)
+
   it('auto resolves to dda on Windows builds that cannot hide the window capture border', async () => {
     const value = rig()
     value.deps.borderlessCapture = false

@@ -142,12 +142,6 @@ fn cache_merge_and_serialized_bytes_reference_cases() {
             serde_json::from_value::<Vec<aditor::models::Clip>>(c["expected"].clone()).unwrap()
         );
     }
-    for c in cases["cache_bytes"].as_array().unwrap() {
-        assert_eq!(
-            String::from_utf8(aditor::cache::json_bytes(&c["value"]).unwrap()).unwrap(),
-            c["expected"].as_str().unwrap()
-        );
-    }
 }
 fn detection_reference_crops(prefix: &str) {
     let p = common::profile();

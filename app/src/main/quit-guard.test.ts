@@ -228,7 +228,7 @@ describe('main quit wiring (D5)', () => {
 
   it('blocks quitting and installing when the final library flush fails, then allows retry', async () => {
     vi.useFakeTimers()
-    const flushLibrary = vi.fn(() => false)
+    const flushLibrary = vi.fn(() => false).mockReturnValueOnce(true)
     const stopEngine = vi.fn()
     const cancelThumbnails = vi.fn()
     const quit = vi.fn()
@@ -283,7 +283,11 @@ describe('main quit wiring (D5)', () => {
         await finalized.promise
         order.push('recording:done')
       },
+      flushWindow: async () => { order.push('window:flush'); return true },
       flushLibrary: () => order.push('library:flush'),
+      hideWindow: () => order.push('window:hide'),
+      destroyWindow: () => order.push('window:destroy'),
+      installUpdate: () => { order.push('installer'); return false },
       stopEngine: async () => { order.push('engine:stop') },
       cancelExport: async () => { order.push('export:cancel') },
       cancelProxies: async () => { order.push('proxy:cancel') },
@@ -293,24 +297,55 @@ describe('main quit wiring (D5)', () => {
     })
 
     guard.onBeforeQuit(ev())
-    // Cancellation starts immediately and pending library changes flush before the long recording finalization begins.
-    expect(order).toEqual(['export:cancel', 'proxy:cancel', 'watch:stop', 'library:flush', 'recording:start'])
     await vi.advanceTimersByTimeAsync(0)
-    expect(order).toEqual(['export:cancel', 'proxy:cancel', 'watch:stop', 'library:flush', 'recording:start'])
+    // Edits are saved before anything stops; the save repeats after the long recording finalization.
+    expect(order).toEqual(['window:flush', 'library:flush', 'export:cancel', 'proxy:cancel', 'watch:stop', 'recording:start'])
 
     finalized.resolve()
     await vi.advanceTimersByTimeAsync(0)
-    expect(order).toEqual([
-      'export:cancel',
-      'proxy:cancel',
-      'watch:stop',
-      'library:flush',
+    expect(order.slice(5)).toEqual([
       'recording:start',
       'recording:done',
+      'window:flush',
       'library:flush',
+      'window:hide',
       'engine:stop',
+      'installer',
+      'window:destroy',
       'quit'
     ])
+  })
+
+  it.each(['window', 'library'])('refuses the quit before stopping anything when the %s cannot be saved', async (failing) => {
+    vi.useFakeTimers()
+    let saved = false
+    const stopped = vi.fn()
+    const quit = vi.fn()
+    const onQuitBlocked = vi.fn()
+    const guard = createAppQuitGuard({
+      stopRecording: stopped,
+      flushWindow: async () => failing !== 'window' || saved,
+      flushLibrary: () => failing !== 'library' || saved,
+      hideWindow: stopped,
+      destroyWindow: stopped,
+      stopEngine: stopped,
+      cancelExport: stopped,
+      cancelProxies: stopped,
+      stopWatcher: stopped,
+      onQuitBlocked,
+      quit,
+      timeoutMs: 5000
+    })
+    guard.onBeforeQuit(ev())
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(onQuitBlocked).toHaveBeenCalledTimes(1)
+    expect(stopped).not.toHaveBeenCalled()
+    expect(quit).not.toHaveBeenCalled()
+
+    saved = true
+    guard.onBeforeQuit(ev())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(quit).toHaveBeenCalledTimes(1)
   })
 
   it('flushes the library after a failed recording stop and still bounds the engine stop', async () => {
@@ -331,7 +366,7 @@ describe('main quit wiring (D5)', () => {
     guard.onBeforeQuit(ev())
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(4999)
-    // Once early at quit start, once after the failed recording stop.
+    // Once before anything stops, once after the failed recording stop.
     expect(order).toEqual(['library:flush', 'library:flush'])
     expect(quit).not.toHaveBeenCalled()
 

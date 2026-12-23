@@ -58,7 +58,7 @@ describe('ProjectStore', () => {
     expect(loaded?.name).toBe('原始名')
     expect(store.lastError).toContain('儲存專案失敗')
     // The temporary file has been removed.
-    expect(fs.existsSync(path.join(dir, 'p_atomic.json.tmp'))).toBe(false)
+    expect(fs.existsSync(path.join(dir, 'p_atomic.json.app.tmp'))).toBe(false)
   })
 
   test('corrupt project file is renamed to a timestamped backup and load returns null', async () => {

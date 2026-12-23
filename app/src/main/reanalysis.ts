@@ -3,7 +3,7 @@ import { mergeOnReanalyze } from '../shared/clips'
 import type { CacheDoc, Clip, EngineEvent } from '../shared/types'
 import fs from 'fs'
 import { normalizePath } from './library'
-import { writeFileAtomicSync } from './atomic-write'
+import { readJsonSync, writeFileAtomicSync } from './atomic-write'
 import { cacheBelongsToVideo, cacheFilePath, legacyCacheFilePath, loadCacheDoc, resolveCacheFile, saveCacheDoc } from './cache-io'
 import { tr } from '../shared/locale'
 
@@ -19,19 +19,16 @@ interface ReanalysisBackup {
 }
 
 function readReanalysisBackup(cachePath: string): ReanalysisBackup | null {
-  try {
-    const data = JSON.parse(fs.readFileSync(clipsBackupPath(cachePath), 'utf-8'))
-    if (data?.version === 3 && typeof data.document?.video?.path === 'string' && Array.isArray(data.document.events) && Array.isArray(data.document.clips)) {
-      return { events: data.document.events, clips: data.document.clips, document: data.document }
-    }
-    if (!data || ![1, 2].includes(data.version) || !Array.isArray(data.clips)) return null
-    return { events: data.version === 2 && Array.isArray(data.events) ? data.events as EngineEvent[] : [], clips: data.clips as Clip[] }
-  } catch {
-    return null
+  const data = readJsonSync(clipsBackupPath(cachePath)) as
+    { version?: unknown; events?: unknown; clips?: unknown; document?: CacheDoc } | null
+  if (data?.version === 3 && typeof data.document?.video?.path === 'string' && Array.isArray(data.document.events) && Array.isArray(data.document.clips)) {
+    return { events: data.document.events, clips: data.document.clips, document: data.document }
   }
+  if (!data || (data.version !== 1 && data.version !== 2) || !Array.isArray(data.clips)) return null
+  return { events: data.version === 2 && Array.isArray(data.events) ? data.events as EngineEvent[] : [], clips: data.clips as Clip[] }
 }
 
-/** Read the backup clips; return null if missing, corrupt, or malformed. */
+/** Read the backup clips; return null if missing, corrupt, or malformed. Throws when the backup exists but cannot be read. */
 export function readClipsBackup(cachePath: string): Clip[] | null {
   return readReanalysisBackup(cachePath)?.clips ?? null
 }
@@ -127,8 +124,18 @@ const fingerprintOf = (doc: Partial<CacheDoc>): string => JSON.stringify([doc.vi
  * - Cache document `partial` (cancelled/interrupted last time): keep the existing backup and continue using its events and clips.
  * - Prefer the backup over document state (which may be incomplete); ignore corrupt backups.
  * No cache and no backup → null (first analysis).
+ * Throws when existing state cannot be read or backed up, because the engine is about to replace it.
  */
 export function capturePriorCache(videoPath: string, cacheDir: string, beside = false): PriorCache | null {
+  try {
+    return snapshotPriorCache(videoPath, cacheDir, beside)
+  } catch (cause) {
+    console.error('[Reanalysis] failed to capture the existing cache:', cause)
+    throw new Error(tr('無法備份編輯內容，已停止重新分析'), { cause })
+  }
+}
+
+function snapshotPriorCache(videoPath: string, cacheDir: string, beside: boolean): PriorCache | null {
   const cachePath = cacheFilePath(videoPath, cacheDir, beside)
   const sourcePath = resolveCacheFile(videoPath, cacheDir, beside)
   const sourceBackup = readReanalysisBackup(sourcePath)
@@ -149,12 +156,12 @@ export function capturePriorCache(videoPath: string, cacheDir: string, beside = 
   const sourceWins = sourcePath !== cachePath && !!sourceBackup && (!ownBackup || backupTime(sourcePath) > backupTime(cachePath))
   const unconsumed = docDone && !editing ? (sourceWins ? sourceBackup : ownBackup) : null
   if (docDone && !editing && !unconsumed && !writeReanalysisBackup(cachePath, (doc!.events ?? []) as EngineEvent[], docClips as Clip[])) {
-    throw new Error(tr('無法備份編輯內容，已停止重新分析'))
+    throw new Error('Failed to write the clips backup')
   }
   const targetBackup = readReanalysisBackup(cachePath)
   const backup = editing ?? (sourceWins ? sourceBackup : targetBackup) ?? sourceBackup ?? legacyBackup
   if (backup && (backup !== targetBackup || editing) && !writeReanalysisBackup(cachePath, backup.events, backup.clips, backup.document)) {
-    throw new Error(tr('無法備份編輯內容，已停止重新分析'))
+    throw new Error('Failed to write the clips backup')
   }
   if (hasDoc && !docDone && backup?.events.length && !Array.isArray(doc!.base_events)) {
     const withBase = { ...doc, cache_path: cachePath, base_events: backup.events }

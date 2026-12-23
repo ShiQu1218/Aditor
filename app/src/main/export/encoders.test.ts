@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { parseEncoderList, pickEncoder } from './encoders'
+import { orderEncoders } from '../../shared/encoders'
+import { parseEncoderList } from './encoders'
 
 describe('encoders', () => {
   const sampleFfmpegEncodersOutput = `
@@ -27,12 +28,9 @@ Encoders:
     expect(encoders).not.toContain('aac')
   })
 
-  it('pickEncoder prioritizes NVENC > QSV > AMF > libopenh264', () => {
-    expect(pickEncoder(['libopenh264', 'h264_amf', 'h264_nvenc'])).toBe('h264_nvenc')
-    expect(pickEncoder(['libopenh264', 'h264_qsv', 'h264_amf'])).toBe('h264_qsv')
-    expect(pickEncoder(['libopenh264', 'h264_amf'])).toBe('h264_amf')
-    expect(pickEncoder(['libopenh264'])).toBe('libopenh264')
-    expect(pickEncoder([])).toBeNull()
+  it('orderEncoders prefers NVENC > QSV > AMF > libopenh264 and drops the rest', () => {
+    expect(orderEncoders(['libopenh264', 'h264_mf', 'h264_amf', 'h264_nvenc', 'h264_qsv'])).toEqual(['h264_nvenc', 'h264_qsv', 'h264_amf', 'libopenh264'])
+    expect(orderEncoders([])).toEqual([])
   })
 })
 

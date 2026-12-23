@@ -160,7 +160,7 @@ describe('library:remove / library:removeMany (source file option)', () => {
 })
 
 describe('findVideosInDir (Import folder)', () => {
-  test('skips recorder work folders and unfinished outputs like the folder watcher', () => {
+  test('skips recorder work folders and unfinished outputs like the folder watcher', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aditor-import-dir-'))
     try {
       const session = path.join(dir, '.sessions', '20261113-120000-abcd')
@@ -171,8 +171,29 @@ describe('findVideosInDir (Import folder)', () => {
         path.join(dir, 'clip_match01.partial.mkv'), path.join(dir, 'notes.txt'), path.join(day, 'Apex_2026-11-13_12-00.mp4')]) {
         fs.writeFileSync(file, 'x')
       }
-      expect(findVideosInDir(dir)).toEqual([path.join(day, 'Apex_2026-11-13_12-00.mp4')])
+      expect(await findVideosInDir(dir)).toEqual({ videos: [path.join(day, 'Apex_2026-11-13_12-00.mp4')], unreadable: 0 })
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('sorts videos from every folder, counts unreadable folders and never opens system folders', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aditor-import-dir-'))
+    try {
+      const expected: string[] = []
+      for (const name of ['a', 'b', 'c', 'd', 'e', 'f', '$RECYCLE.BIN', 'System Volume Information', 'locked']) {
+        fs.mkdirSync(path.join(dir, name, 'nested'), { recursive: true })
+        const file = path.join(dir, name, 'nested', 'v.mp4')
+        fs.writeFileSync(file, 'x')
+        if (name.length === 1) expected.push(file)
+      }
+      const readdir = fs.promises.readdir.bind(fs.promises) as (...args: unknown[]) => Promise<unknown>
+      const spy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((...args: unknown[]) => String(args[0]).endsWith('locked')
+        ? Promise.reject(Object.assign(new Error('EPERM'), { code: 'EPERM' })) : readdir(...args)) as never)
+      expect(await findVideosInDir(dir)).toEqual({ videos: expected, unreadable: 1 })
+      expect(spy.mock.calls.filter(([folder]) => /recycle|system volume/i.test(String(folder)))).toEqual([])
+    } finally {
+      vi.restoreAllMocks()
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

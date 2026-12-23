@@ -14,7 +14,7 @@ import { recordingError } from './errors'
 import { DAY_FOLDER_PATTERN, dayFolderName } from '../../shared/storage'
 import { DEFAULT_GAME, GAMES, gameOf, type GameId } from '../../shared/games'
 import { outputWasRemoved } from './removed-output'
-import { linkOrCopyExclusive } from '../atomic-write'
+import { linkOrCopyExclusive, retryOnLock } from '../atomic-write'
 
 export interface SessionSnapshot {
   startedAt: number
@@ -46,23 +46,7 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
   await renameWithRetry(temp, file)
 }
 
-const LOCK_CODES = ['EPERM', 'EACCES', 'EBUSY']
-const LOCK_RETRY_DELAYS_MS = [50, 100, 200, 400, 800]
-
-/**
- * Windows denies replacing or deleting a file another process (antivirus, indexer, sync client) has open, and those
- * scanners open files right after FFmpeg or the recorder finishes writing them; such locks clear within a moment.
- */
-async function retryOnLock(operation: () => Promise<void>): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try { return await operation() }
-    catch (error) {
-      if (attempt >= LOCK_RETRY_DELAYS_MS.length || !LOCK_CODES.includes((error as NodeJS.ErrnoException).code ?? '')) throw error
-      await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_DELAYS_MS[attempt]))
-    }
-  }
-}
-
+// Antivirus, the indexer and sync clients open files right after FFmpeg or the recorder finishes writing them.
 const renameWithRetry = (from: string, to: string): Promise<void> => retryOnLock(() => fs.promises.rename(from, to))
 export const unlinkWithRetry = (file: string): Promise<void> => retryOnLock(() => fs.promises.unlink(file))
 

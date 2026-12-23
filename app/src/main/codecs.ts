@@ -41,9 +41,12 @@ export function isAllowedOpenH264Url(raw: string): boolean {
 }
 
 export function hasOpenH264(): boolean {
-  const dir = codecsDir()
-  if (!fs.existsSync(dir)) return false
-  const files = fs.readdirSync(dir)
+  let files: string[]
+  try {
+    files = fs.readdirSync(codecsDir())
+  } catch {
+    return false
+  }
   return files.some((f) => f.toLowerCase().endsWith('.dll') && f.toLowerCase().includes('openh264'))
 }
 

@@ -6,7 +6,7 @@ import { FfmpegJob } from './plan'
 import { killTree } from './killTree'
 import { appDataDir, codecsDir } from '../../shared/paths'
 import { tr } from '../../shared/locale'
-import { linkOrCopyExclusive } from '../atomic-write'
+import { linkOrCopyExclusive, removeTempFile } from '../atomic-write'
 
 export interface RunProgress {
   jobIndex: number
@@ -77,22 +77,6 @@ function reservePartial(output: string): string {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       const ext = path.extname(output)
       partial = partialPathFor(output.slice(0, -ext.length) + `.${randomUUID()}` + ext)
-    }
-  }
-}
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
-
-/** Delete a file; on Windows, a recently killed process may hold a temporary lock, so retry on EBUSY/EPERM. */
-async function removeFile(p: string): Promise<void> {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    try {
-      await fs.promises.rm(p, { force: true })
-      return
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') return
-      await sleep(100 * (attempt + 1))
     }
   }
 }
@@ -240,12 +224,12 @@ export async function runExport(opts: RunExportOptions, control: RunExportContro
           }
         })
       }).catch(async (err: Error) => {
-        await removeFile(partial)
+        await removeTempFile(partial)
         throw err
       })
 
       if (outcome === 'cancelled') {
-        await removeFile(partial)
+        await removeTempFile(partial)
         return { ok: false, cancelled: true, outputs: completed }
       }
 
@@ -253,9 +237,9 @@ export async function runExport(opts: RunExportOptions, control: RunExportContro
       let finalPath: string
       try {
         finalPath = await publishOutput(partial, job.output, !!job.intermediate)
-        await removeFile(partial)
+        await removeTempFile(partial)
       } catch (err) {
-        await removeFile(partial)
+        await removeTempFile(partial)
         throw new JobFailure(tr('無法完成輸出檔：{message}', { message: (err as Error).message }))
       }
       if (!job.intermediate) completed.push(finalPath)

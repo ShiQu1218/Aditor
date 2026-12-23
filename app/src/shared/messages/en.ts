@@ -10,6 +10,9 @@ const messages: MessageTable = {
 
   'Aditor 無法啟動：{error}': 'Aditor could not start: {error}',
   '無法儲存媒體庫，變更尚未寫入磁碟。請確認磁碟空間與檔案權限後重試。': 'Could not save the media library. Changes have not been written to disk. Check the available disk space and file permissions, then try again.',
+  '無法儲存專案或精華片段的變更。請確認磁碟空間與檔案權限後重試。': 'Could not save changes to the project or highlights. Check the available disk space and file permissions, then try again.',
+  '返回 Aditor': 'Return to Aditor',
+  '不儲存並結束': 'Quit without saving',
   'OBS 尚未確認停止，已保留工作；請在 OBS 確認錄影狀態並手動匯入影片': 'OBS has not confirmed that recording stopped. The recording job has been kept. Check the recording status in OBS and import the video manually.',
   'OBS 錄影尚未停止，已保留工作': 'The OBS recording has not stopped yet. The recording job has been kept.',
   '無法備份編輯內容，已停止重新分析': 'Could not back up your edits. Reanalysis was stopped.',

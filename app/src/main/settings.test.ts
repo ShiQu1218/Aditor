@@ -119,7 +119,7 @@ describe('settings store', () => {
       expect(store.set({}).persisted).toBe(false)
       expect(loadSettings(file)).toMatchObject(privateDefaults)
       expect(fs.readFileSync(file, 'utf-8')).toBe(damaged)
-      expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+      expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
       expect(fs.existsSync(`${file}.bak`)).toBe(operation !== 'copyFileSync')
 
       // Recover and back up before allowing an ordinary settings update to replace the original.
@@ -216,7 +216,7 @@ describe('settings store', () => {
 
     // Atomic write: temporary file + rename, with no temporary file left behind.
     expect(renameSpy).toHaveBeenCalledTimes(1)
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
     const onDisk = JSON.parse(fs.readFileSync(file, 'utf-8'))
     expect(onDisk.version).toBe(SETTINGS_VERSION)
     expect(onDisk.before).toBe(12)
@@ -258,7 +258,7 @@ describe('settings store', () => {
 
     expect(fs.readFileSync(file, 'utf-8')).toBe(previous) // The old file remains intact.
     expect(JSON.parse(fs.readFileSync(file, 'utf-8')).before).toBe(10)
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false) // The temporary file was removed.
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false) // The temporary file was removed.
   })
 
   it('an unreadable settings file keeps privacy opt-outs off and is never overwritten until it can be read', () => {

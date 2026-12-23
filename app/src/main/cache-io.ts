@@ -2,18 +2,14 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { normalizePath } from './library'
-import { writeFileAtomicSync } from './atomic-write'
+import { readJsonSync, writeFileAtomicSync } from './atomic-write'
 
-/** Read cache JSON; return null when missing or corrupt. Return contents as-is (including Clip.status); renderer's normalizeClips handles migration. */
+/**
+ * Read cache JSON; return null when missing or corrupt and throw when it exists but cannot be read.
+ * Return contents as-is (including Clip.status); renderer's normalizeClips handles migration.
+ */
 export function loadCacheDoc(cachePath: string): unknown | null {
-  try {
-    if (fs.existsSync(cachePath)) {
-      return JSON.parse(fs.readFileSync(cachePath, 'utf-8'))
-    }
-  } catch (err) {
-    console.error('Failed to load cache:', err)
-  }
-  return null
+  return readJsonSync(cachePath)
 }
 
 /** Write atomically (tmp + fsync + rename). */
@@ -50,12 +46,8 @@ export function legacyCacheFilePath(videoPath: string, cacheDir: string, beside 
 }
 
 function readCacheObject(cachePath: string): { video?: { path?: unknown } } | null {
-  try {
-    const doc = JSON.parse(fs.readFileSync(cachePath, 'utf-8'))
-    return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as { video?: { path?: unknown } } : null
-  } catch {
-    return null
-  }
+  const doc = readJsonSync(cachePath)
+  return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as { video?: { path?: unknown } } : null
 }
 
 function docBelongsToVideo(doc: { video?: { path?: unknown } } | null, videoPath: string): boolean {

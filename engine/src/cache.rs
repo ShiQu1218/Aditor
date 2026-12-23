@@ -3,7 +3,6 @@ use anyhow::Result;
 use serde_json::Value;
 use std::{
     collections::HashSet,
-    io::Write,
     path::{Path, PathBuf},
 };
 pub const ENGINE_VERSION: &str = "0.3.0";
@@ -159,50 +158,6 @@ pub fn prepare_cache(video: &str, dir: &Path, beside: bool) -> (PathBuf, Option<
     }
     (target, old)
 }
-struct PythonFormatter;
-impl serde_json::ser::Formatter for PythonFormatter {
-    fn write_f64<W: ?Sized + Write>(&mut self, w: &mut W, value: f64) -> std::io::Result<()> {
-        let text = format!("{value:?}");
-        if let Some((mantissa, exponent)) = text.split_once('e') {
-            let exponent: i32 = exponent.parse().unwrap();
-            write!(w, "{mantissa}e{exponent:+03}")
-        } else {
-            w.write_all(text.as_bytes())
-        }
-    }
-    fn begin_array_value<W: ?Sized + Write>(
-        &mut self,
-        w: &mut W,
-        first: bool,
-    ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            w.write_all(b", ")
-        }
-    }
-    fn begin_object_key<W: ?Sized + Write>(
-        &mut self,
-        w: &mut W,
-        first: bool,
-    ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            w.write_all(b", ")
-        }
-    }
-    fn begin_object_value<W: ?Sized + Write>(&mut self, w: &mut W) -> std::io::Result<()> {
-        w.write_all(b": ")
-    }
-}
-pub fn json_bytes(doc: &Value) -> Result<Vec<u8>> {
-    use serde::Serialize;
-    let mut bytes = vec![];
-    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, PythonFormatter);
-    doc.serialize(&mut serializer)?;
-    Ok(bytes)
-}
 fn write(path: &Path, doc: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -213,7 +168,7 @@ fn write(path: &Path, doc: &Value) -> Result<()> {
         "{}.tmp",
         path.extension().unwrap_or_default().to_string_lossy()
     ));
-    std::fs::write(&tmp, json_bytes(doc)?)?;
+    std::fs::write(&tmp, serde_json::to_vec(doc)?)?;
     // Windows rename does not replace existing files; MoveFileExW preserves atomic replacement.
     replace(&tmp, path)?;
     Ok(())

@@ -1,5 +1,6 @@
 import { i18n } from '../i18n'
 import { tr } from '../../shared/locale'
+import { orderEncoders } from '../../shared/encoders'
 import { exportSubDirName, joinForDisplay } from '../../shared/storage'
 
 /**
@@ -83,18 +84,12 @@ export interface ExportState {
   h264: OpenH264State
 }
 
-const ENCODER_PRIORITY = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libopenh264']
 export const ENCODER_AUTO = 'auto'
-
-function pickEncoder(encoders: string[]): string {
-  for (const e of ENCODER_PRIORITY) if (encoders.includes(e)) return e
-  return encoders[0] ?? ''
-}
 
 /** For 'auto' or an unavailable choice, select by priority; otherwise use the encoder selected by the user. */
 function resolveEncoder(choice: string, encoders: string[]): { choice: string; encoder: string } {
   if (choice !== ENCODER_AUTO && encoders.includes(choice)) return { choice, encoder: choice }
-  return { choice: ENCODER_AUTO, encoder: pickEncoder(encoders) }
+  return { choice: ENCODER_AUTO, encoder: orderEncoders(encoders)[0] ?? encoders[0] ?? '' }
 }
 
 function errMsg(e: unknown): string {

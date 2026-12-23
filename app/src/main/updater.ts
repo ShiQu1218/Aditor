@@ -65,8 +65,8 @@ const HOUR = 60 * 60 * 1000
 export const UPDATE_INITIAL_DELAY_MS = 15_000
 export const UPDATE_INTERVAL_MS = 6 * HOUR
 
-/** Do not start another check while one is checking, waiting for an explicit download, downloading, or already downloaded. */
-const BUSY = new Set<UpdateStatus['state']>(['checking', 'available', 'downloading', 'downloaded'])
+/** Do not start another check while one is checking, downloading, or already downloaded. */
+const BUSY = new Set<UpdateStatus['state']>(['checking', 'downloading', 'downloaded'])
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -77,6 +77,8 @@ export function createAppUpdater(deps: UpdaterDeps): AppUpdaterService {
   let handles: unknown[] = []
   /** Prevents a double click or an IPC retry from starting a second electron-updater download. */
   let downloadRequested = false
+  /** A check for something newer than the version already offered; it runs behind the download button and fails silently. */
+  let refreshing = false
   /** A manual install is requested while the app is still finalizing recording work; start the installer only once. */
   let installRequested = false
   let installerStarted = false
@@ -103,8 +105,8 @@ export function createAppUpdater(deps: UpdaterDeps): AppUpdaterService {
       deps.notifyAvailable(info.version)
     })
     updater.on('update-not-available', () => {
-      // Do not discard an already available/downloaded version because of an unrelated check result.
-      if (current.state === 'available' || current.state === 'downloading' || current.state === 'downloaded') return
+      // An offered version that is no longer there was withdrawn, but a check result must not discard a download.
+      if (current.state === 'downloading' || current.state === 'downloaded') return
       set({ state: 'latest' })
     })
     updater.on('download-progress', (p) => {
@@ -115,6 +117,8 @@ export function createAppUpdater(deps: UpdaterDeps): AppUpdaterService {
       set({ state: 'downloaded', version: info.version })
     })
     updater.on('error', (error) => {
+      // A failed download also rejects downloadUpdate(), so ignoring this event cannot hide it.
+      if (refreshing) return
       // electron-updater reports an installer that cannot start synchronously from quitAndInstall(). Remember it so the
       // quit guard can fall back to app.quit() instead of leaving Aditor stuck after before-quit was already prevented.
       if (installRequested && installerStarted) installerFailed = true
@@ -126,13 +130,16 @@ export function createAppUpdater(deps: UpdaterDeps): AppUpdaterService {
   }
 
   const check = async (): Promise<UpdateStatus> => {
-    if (!updater || BUSY.has(current.state)) return current
-    set({ state: 'checking' })
+    if (!updater || refreshing || BUSY.has(current.state)) return current
+    refreshing = current.state === 'available'
+    if (!refreshing) set({ state: 'checking' })
     try {
       // electron-updater emits update-available; discovery never downloads because autoDownload is false.
       await updater.checkForUpdates()
     } catch (error) {
       if (current.state === 'checking') set({ state: 'error', error: errorMessage(error) })
+    } finally {
+      refreshing = false
     }
     return current
   }

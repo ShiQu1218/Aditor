@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { proxyPath, buildProxyArgs, pickEncoder, parseFfmpegProgress } from './proxy'
+import { proxyPath, buildProxyArgs, parseFfmpegProgress } from './proxy'
 
 describe('Proxy generator', () => {
   it('proxyPath generates sha1-based path under proxy dir', () => {
@@ -18,14 +18,6 @@ describe('Proxy generator', () => {
     const vf = args.find((_, i) => args[i - 1] === '-vf')
     expect(vf).toContain('scale=-2:540')
     expect(args).toContain('h264_nvenc')
-  })
-
-  it('pickEncoder priority order', () => {
-    expect(pickEncoder(['h264_qsv', 'h264_nvenc', 'libopenh264'])).toBe('h264_nvenc')
-    expect(pickEncoder(['h264_amf', 'h264_qsv'])).toBe('h264_qsv')
-    expect(pickEncoder(['h264_amf', 'libopenh264'])).toBe('h264_amf')
-    expect(pickEncoder(['libopenh264'])).toBe('libopenh264')
-    expect(pickEncoder([])).toBeNull()
   })
 
   it('parseFfmpegProgress reads time= from stderr and clamps to 0..1', () => {

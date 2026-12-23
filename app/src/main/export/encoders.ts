@@ -1,7 +1,8 @@
-import { spawn } from 'child_process'
-import fs from 'fs'
+import { execFile, spawn } from 'child_process'
 import path from 'path'
 import { codecsDir } from '../../shared/paths'
+import { orderEncoders } from '../../shared/encoders'
+import { hasOpenH264 } from '../codecs'
 import { killTree } from './killTree'
 import { FALLBACK_SPEC, videoEncodeArgs } from './encodeQuality'
 
@@ -16,16 +17,6 @@ export function parseEncoderList(stdout: string): string[] {
     }
   }
   return result
-}
-
-export function pickEncoder(available: string[]): string | null {
-  const priority = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libopenh264']
-  for (const enc of priority) {
-    if (available.includes(enc)) {
-      return enc
-    }
-  }
-  return null
 }
 
 /**
@@ -67,49 +58,15 @@ export function testEncoder(
 }
 
 export async function detectEncoders(ffmpegBin = process.env.ADITOR_FFMPEG || 'ffmpeg'): Promise<string[]> {
-  const candidates: string[] = await new Promise((resolve) => {
-    const proc = spawn(ffmpegBin, ['-encoders'])
-    let stdout = ''
-    proc.stdout?.on('data', (d) => {
-      stdout += d.toString()
-    })
-    proc.on('close', () => {
-      resolve(parseEncoderList(stdout))
-    })
-    proc.on('error', () => {
-      resolve([])
-    })
+  const listed = await new Promise<string[]>((resolve) => {
+    execFile(ffmpegBin, ['-encoders'], { windowsHide: true, timeout: ENCODER_TEST_TIMEOUT_MS }, (_error, stdout) => resolve(parseEncoderList(stdout)))
   })
 
   const working: string[] = []
-  const gpuEncoders = ['h264_nvenc', 'h264_qsv', 'h264_amf']
-
-  for (const enc of gpuEncoders) {
-    if (candidates.includes(enc)) {
-      const ok = await testEncoder(ffmpegBin, enc)
-      if (ok) {
-        working.push(enc)
-      }
-    }
+  for (const encoder of orderEncoders(listed)) {
+    const extraEnv = encoder === 'libopenh264' && hasOpenH264()
+      ? { PATH: `${codecsDir()}${path.delimiter}${process.env.PATH || ''}` } : undefined
+    if (await testEncoder(ffmpegBin, encoder, extraEnv)) working.push(encoder)
   }
-
-  // Check libopenh264: either system or in codecsDir()
-  if (candidates.includes('libopenh264')) {
-    const dir = codecsDir()
-    let hasDll = false
-    try {
-      if (fs.existsSync(dir)) {
-        const files = fs.readdirSync(dir)
-        hasDll = files.some((f) => f.toLowerCase().endsWith('.dll') && f.toLowerCase().includes('openh264'))
-      }
-    } catch {}
-
-    const extraEnv = hasDll ? { PATH: `${dir}${path.delimiter}${process.env.PATH || ''}` } : undefined
-    const ok = await testEncoder(ffmpegBin, 'libopenh264', extraEnv)
-    if (ok) {
-      working.push('libopenh264')
-    }
-  }
-
   return working
 }

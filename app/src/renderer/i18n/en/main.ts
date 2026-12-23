@@ -21,6 +21,7 @@ export const i18n: Messages['i18n'] = {
   },
   library: {
     title: 'Library',
+    importFolderUnreadable: 'Some folders could not be read ({n}). Videos in them were not imported.',
     corruptNotice: 'The library file was corrupted and has been backed up to {path}. A new library was created.',
     importFiles: 'Import videos',
     importFolder: 'Import folder',

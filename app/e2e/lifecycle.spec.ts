@@ -214,3 +214,37 @@ test('session end saves the project and exits with default tray settings', async
   const project = JSON.parse(fs.readFileSync(path.join(app.projectsDir, saved.id + '.json'), 'utf8'))
   expect(project.items).toHaveLength(1)
 })
+
+test('quitting saves an edit made just before; a refused quit leaves a working app that can still quit without saving', async ({ launch, videos }) => {
+  const app = await launch()
+  const { page, electronApp } = app
+  const proc = electronApp.process()
+  await importAndAnalyze(page, [videos.videos[0].path], ['E2E clip A'])
+
+  // A folder at library.json makes every save fail.
+  const libraryFile = path.join(path.dirname(app.projectsDir), 'library.json')
+  fs.rmSync(libraryFile)
+  fs.mkdirSync(libraryFile)
+  await page.evaluate((p) => (window as unknown as { api: { library: { toggleFavorite: (p: string) => Promise<unknown> } } }).api.library.toggleFavorite(p).catch(() => undefined), videos.videos[0].path)
+  await electronApp.evaluate(({ dialog }) => {
+    const state = globalThis as unknown as { quitDialogs: number; quitAnswer: number }
+    state.quitDialogs = 0
+    state.quitAnswer = 0
+    dialog.showMessageBox = (async () => { state.quitDialogs++; return { response: state.quitAnswer, checkboxChecked: false } }) as never
+  })
+  const quit = (answer: number): Promise<void> => electronApp.evaluate(({ app }, value) => {
+    ;(globalThis as unknown as { quitAnswer: number }).quitAnswer = value
+    app.quit()
+  }, answer).catch(() => undefined)
+  await quit(0)
+  await expect.poll(() => electronApp.evaluate(() => (globalThis as unknown as { quitDialogs: number }).quitDialogs)).toBe(1)
+  expect(proc.exitCode).toBeNull()
+
+  // The engine still runs: Studio opens and offers highlights.
+  await openStudio(page, 'E2E clip A')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.pclip')).toHaveCount(1)
+  await quit(1)
+  await expect.poll(() => proc.exitCode, { timeout: 10_000 }).toBe(0)
+  await waitProjectFileOffline(app.projectsDir, 1)
+})

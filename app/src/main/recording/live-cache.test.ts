@@ -154,7 +154,7 @@ describe('live.json to analysis cache', () => {
     try {
       expect(await writeLiveCache(dir, output, deps, undefined, { overwriteLive: true })).toBeNull()
       expect(fs.readFileSync(cachePath, 'utf8')).toBe(full)
-      expect(fs.existsSync(cachePath + '.live.tmp')).toBe(false)
+      expect(fs.existsSync(cachePath + '.app.tmp')).toBe(false)
     } finally { readFile.mockRestore() }
   })
 

@@ -9,6 +9,7 @@
  */
 import fs from 'fs'
 import path from 'path'
+import { readJsonSync, writeFileAtomicSync } from '../atomic-write'
 import { countEvents, type Clip, type EngineEvent } from '../../shared/types'
 import { mergeOnReanalyze } from '../../shared/clips'
 import { mergeSavedEvents } from '../../shared/events'
@@ -111,14 +112,6 @@ async function recordedGame(dir: string): Promise<GameId> {
   catch { return DEFAULT_GAME }
 }
 
-function readCache(cachePath: string): unknown | undefined {
-  try { return JSON.parse(fs.readFileSync(cachePath, 'utf8')) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw error
-  }
-}
-
 function mergeSavedEdits(doc: Record<string, unknown> & { events: EngineEvent[]; clips: Clip[] }, existing: Record<string, unknown>) {
   const oldEvents = Array.isArray(existing.events) ? existing.events as EngineEvent[] : []
   const oldClips = Array.isArray(existing.clips) ? existing.clips as Clip[] : []
@@ -130,17 +123,13 @@ function mergeSavedEdits(doc: Record<string, unknown> & { events: EngineEvent[];
 }
 
 function commitLiveCache(cachePath: string, doc: Record<string, unknown> & { events: EngineEvent[]; clips: Clip[] }, overwriteLive: boolean) {
-  const existing = readCache(cachePath)
-  if (existing !== undefined) {
-    if (!overwriteLive || (existing as { analysis?: { source?: unknown } } | null)?.analysis?.source !== 'live') return null
+  const existing = readJsonSync(cachePath)
+  if (existing !== null) {
+    if (!overwriteLive || (existing as { analysis?: { source?: unknown } }).analysis?.source !== 'live') return null
     doc = mergeSavedEdits(doc, existing as Record<string, unknown>)
   }
   fs.mkdirSync(path.dirname(cachePath), { recursive: true })
-  const temp = `${cachePath}.live.tmp`
-  try {
-    fs.writeFileSync(temp, JSON.stringify(doc), 'utf8')
-    fs.renameSync(temp, cachePath)
-  } finally { try { fs.unlinkSync(temp) } catch {} }
+  writeFileAtomicSync(cachePath, JSON.stringify(doc))
   return doc
 }
 

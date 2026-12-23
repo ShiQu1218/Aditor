@@ -56,6 +56,13 @@ function windowNotFound(error: unknown): boolean {
   return (error instanceof RecorderError && error.code === 'window_not_found') || String(error).includes('window_not_found:')
 }
 
+const RETRY_WINDOW_MS = 10 * 60 * 1000
+/** Longest wait for a game window: a recording should start soon after the window appears. */
+const WINDOW_RETRY_MAX_MS = 15_000
+
+function recentTimes(times: number[]): number[] {
+  return times.filter((time) => Date.now() - time < RETRY_WINDOW_MS)
+}
 
 interface ActiveSession {
   pid: number
@@ -165,6 +172,7 @@ export class RecordingSessionService implements RecordingService {
   private blocked = false
   private manualStopped = false
   private restartTimes: number[] = []
+  private windowRetryTimes: number[] = []
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private diskTimer: ReturnType<typeof setInterval> | null = null
   private statusTimer: ReturnType<typeof setTimeout> | null = null
@@ -199,8 +207,7 @@ export class RecordingSessionService implements RecordingService {
           this.builtinFallbackPid = null
           this.hookFallbackPid = null
           this.ddaFallbackPid = null
-          this.blocked = false
-          this.cancelRetry()
+          this.resetRetries()
           this.pidSeenAt = this.firstPoll ? -Infinity : Date.now()
           this.skipReason = null
           this.log(`${found?.game ?? this.game} pid ${pid ?? 'none'}`)
@@ -292,8 +299,7 @@ export class RecordingSessionService implements RecordingService {
       this.gamePid = pid
       this.game = found.game
       this.manualStopped = false
-      this.blocked = false
-      this.cancelRetry()
+      this.resetRetries()
       return this.begin(pid)
     })
   }
@@ -627,7 +633,7 @@ export class RecordingSessionService implements RecordingService {
         // retry until the watcher sees the process exit.
         this.log(`game window unavailable pid=${pid}: ${String(error)}`)
         this.idle()
-        this.scheduleRestart()
+        this.scheduleWindowRetry()
         return false
       }
       const audioUnavailable = unavailableAudioDevice(code, error)
@@ -813,7 +819,7 @@ export class RecordingSessionService implements RecordingService {
     if (windowNotFound(error) || code === 'dda_adapter_changed') {
       this.log(`game window lost pid=${session.pid}: ${error.message}`)
       this.idle()
-      this.scheduleRestart()
+      this.scheduleWindowRetry()
       return
     }
     const hookReason = this.hookUnavailableReason(code, error)
@@ -841,21 +847,44 @@ export class RecordingSessionService implements RecordingService {
     else this.scheduleRestart()
   }
 
+  /** Another game process or an explicit request starts with a clean record. */
+  private resetRetries(): void {
+    this.blocked = false
+    this.restartTimes = []
+    this.windowRetryTimes = []
+    this.cancelRetry()
+  }
+
+  private canRetry(): boolean {
+    return this.running && this.gamePid !== null && !this.state.paused && !this.manualStopped
+  }
+
+  /** Restart after a recorder failure; gives up after 5 restarts within 10 minutes. */
   private scheduleRestart(): void {
-    if (!this.running || !this.gamePid || this.state.paused || this.manualStopped) return
-    const now = Date.now()
-    this.restartTimes = this.restartTimes.filter((time) => now - time < 600000)
+    if (!this.canRetry()) return
+    this.restartTimes = recentTimes(this.restartTimes)
     if (this.restartTimes.length >= 5) {
       this.blocked = true
       this.fail('restart_limit', tr('錄影程序在 10 分鐘內已重啟 5 次，已停止重試'))
       return
     }
-    const delay = 1000 * 2 ** this.restartTimes.length
-    this.restartTimes.push(now)
+    this.retryAfter(1000 * 2 ** this.restartTimes.length)
+    this.restartTimes.push(Date.now())
+  }
+
+  /** A game without a window is normal (starting, closing, changing monitors), so keep trying for as long as the process runs. */
+  private scheduleWindowRetry(): void {
+    if (!this.canRetry()) return
+    this.windowRetryTimes = recentTimes(this.windowRetryTimes)
+    this.retryAfter(Math.min(1000 * 2 ** this.windowRetryTimes.length, WINDOW_RETRY_MAX_MS))
+    this.windowRetryTimes.push(Date.now())
+  }
+
+  private retryAfter(delay: number): void {
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       void this.serialize(async () => {
-        if (this.running && this.gamePid && !this.state.paused && !this.manualStopped && !this.blocked) await this.begin(this.gamePid)
+        if (this.canRetry() && !this.blocked) await this.begin(this.gamePid!)
       })
     }, delay)
     this.retryTimer.unref()

@@ -54,7 +54,6 @@ describe('Library', () => {
 
     // New instance loading from same file
     const lib2 = new Library(tmpFile)
-    lib2.load()
     expect(lib2.getEntries().length).toBe(1)
     expect(lib2.getEntries()[0].favorite).toBe(true)
   })

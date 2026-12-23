@@ -31,7 +31,7 @@ describe('writeFileAtomicSync', () => {
     })
     writeFileAtomicSync(file, '{"name":"café"}')
     expect(fs.readFileSync(file, 'utf-8')).toBe('{"name":"café"}')
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
     expect(order).toEqual(['sync', 'rename'])
   })
 
@@ -44,17 +44,17 @@ describe('writeFileAtomicSync', () => {
 
     writeFileAtomicSync(file, text)
 
-    expect(open).toHaveBeenCalledWith(`${file}.tmp`, 'w')
+    expect(open).toHaveBeenCalledWith(`${file}.app.tmp`, 'w')
     expect(write).toHaveBeenCalledExactlyOnceWith(open.mock.results[0].value, text, 'utf-8')
     expect(fs.readFileSync(file, 'utf-8')).toBe(text)
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
   })
 
   it('removes the temporary file and throws when renaming fails', () => {
     const file = path.join(dir, 'existing-directory')
     fs.mkdirSync(file)
     expect(() => writeFileAtomicSync(file, 'data')).toThrow()
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
     expect(fs.statSync(file).isDirectory()).toBe(true)
   })
 })
@@ -83,7 +83,7 @@ describe('writeFileAtomicSync lock retry', () => {
     writeFileAtomicSync(file, 'new')
     expect(calls).toBe(2)
     expect(fs.readFileSync(file, 'utf-8')).toBe('new')
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
   })
 
   it.each(['EBUSY', 'EACCES'])('gives up after three retries on a %s lock that does not clear', (code) => {
@@ -95,7 +95,7 @@ describe('writeFileAtomicSync lock retry', () => {
     expect(() => writeFileAtomicSync(file, 'new')).toThrow(code)
     expect(rename).toHaveBeenCalledTimes(4)
     expect(fs.readFileSync(file, 'utf-8')).toBe('old')
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
   })
 
   it('does not retry errors other than file locks', () => {
@@ -105,7 +105,7 @@ describe('writeFileAtomicSync lock retry', () => {
     })
     expect(() => writeFileAtomicSync(file, 'new')).toThrow('ENOSPC')
     expect(rename).toHaveBeenCalledOnce()
-    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.existsSync(`${file}.app.tmp`)).toBe(false)
   })
 })
 

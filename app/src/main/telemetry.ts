@@ -134,13 +134,11 @@ function hashFingerprint(value: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
-function childErrorFingerprint(diagnostic: ChildDiagnostic, frames: Sentry.StackFrame[], exceptionType: string | undefined): string {
-  const frame = frames[frames.length - 1]
+function childErrorFingerprint(diagnostic: ChildDiagnostic, exceptionType: string | undefined): string {
   return hashFingerprint([
     diagnostic.component,
     diagnostic.code,
     fingerprintText(exceptionType),
-    frame ? `${frame.filename}:${frame.function ?? ''}:${frame.lineno}` : '',
     stableDiagnostic(diagnostic.message).category
   ].join('\u0000'))
 }
@@ -288,19 +286,10 @@ export function reportChildDiagnostic(diagnostic: ChildDiagnostic): string | und
   if (isSessionEnding() || isExternalTermination(diagnostic)) return
   try {
     const now = Date.now()
-    const detail = diagnostic.exception as { type?: unknown; frames?: unknown } | undefined
+    const detail = diagnostic.exception as { type?: unknown } | undefined
     const exceptionType = typeof detail?.type === 'string' ? redactTelemetryText(detail.type) : undefined
-    const frames: Sentry.StackFrame[] = Array.isArray(detail?.frames) ? detail.frames.slice(-30).flatMap((raw) => {
-      if (!raw || typeof raw !== 'object') return []
-      const frame = raw as Record<string, unknown>
-      if (typeof frame.filename !== 'string' || !/^aditor\/(?:[\w-]+\/)*[\w-]+\.py$/.test(frame.filename) ||
-        typeof frame.lineno !== 'number' || !Number.isInteger(frame.lineno) || frame.lineno <= 0) return []
-      return [{ filename: frame.filename, lineno: frame.lineno,
-        function: typeof frame.function === 'string' ? redactTelemetryText(frame.function) : undefined, in_app: true }]
-    }) : []
-
     pruneChildErrors(now)
-    const fingerprint = childErrorFingerprint(diagnostic, frames, exceptionType)
+    const fingerprint = childErrorFingerprint(diagnostic, exceptionType)
     const reportedAt = recentChildErrors.get(fingerprint)
     if (reportedAt !== undefined && now - reportedAt < CHILD_DIAGNOSTIC_DEDUPE_WINDOW_MS) return
     if (!withinReportBudget(now)) return
@@ -314,8 +303,7 @@ export function reportChildDiagnostic(diagnostic: ChildDiagnostic): string | und
       extra: { detail: redactTelemetryText(diagnostic.message) },
       exception: { values: [{ type: `${diagnostic.component}:${diagnostic.code}${exceptionType ? `:${exceptionType}` : ''}`,
         value: stable.title,
-        mechanism: { type: service ? 'generic' : 'child_process', handled: true },
-        ...(frames.length ? { stacktrace: { frames } } : {}) }] }
+        mechanism: { type: service ? 'generic' : 'child_process', handled: true } }] }
     })
     if (!eventId) return
     rememberChildError(fingerprint, now)

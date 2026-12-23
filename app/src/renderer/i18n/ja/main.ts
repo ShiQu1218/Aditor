@@ -22,6 +22,7 @@ export const i18n: Messages['i18n'] = {
   },
   library: {
     title: 'ライブラリ',
+    importFolderUnreadable: '読み取れないフォルダーがありました（{n} 件）。その中の動画は取り込まれていません。',
     corruptNotice: 'ライブラリファイルが破損していたため、{path} にバックアップして新しいライブラリを作成しました。',
     importFiles: '動画を取り込む',
     importFolder: 'フォルダーを取り込む',
