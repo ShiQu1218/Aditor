@@ -10,7 +10,6 @@ pub mod debug;
 pub mod decode;
 pub mod derive;
 pub mod detect;
-pub mod diagnostics;
 pub mod errors;
 pub mod events;
 pub mod ffbin;

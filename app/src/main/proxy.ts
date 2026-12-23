@@ -3,9 +3,11 @@ import fs from 'fs'
 import crypto from 'crypto'
 import { spawn, type ChildProcess } from 'child_process'
 import { codecsDir, proxyDir } from '../shared/paths'
+import { orderEncoders } from '../shared/encoders'
 import { detectEncoders } from './export/encoders'
 import { killTree } from './export/killTree'
 import { normalizePath } from './library'
+import { removeTempFile } from './atomic-write'
 import { tr } from '../shared/locale'
 import { sourceStamp, stampMediaCache } from './media-cache'
 
@@ -31,18 +33,6 @@ export function buildProxyArgs(input: string, output: string, encoder: string): 
     '-y',
     output
   ]
-}
-
-const ENCODER_PRIORITY = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libopenh264']
-
-/** List detected, available H.264 encoders in priority order (unavailable encoders are omitted). */
-export function orderEncoders(available: string[]): string[] {
-  return ENCODER_PRIORITY.filter((e) => available.includes(e))
-}
-
-/** First available encoder; return null when none are available (do not assume NVENC exists). */
-export function pickEncoder(available: string[]): string | null {
-  return orderEncoders(available)[0] ?? null
 }
 
 /** Convert ffmpeg stderr `time=HH:MM:SS.xx` and video duration to progress 0–1; return null when it cannot be parsed. */
@@ -149,17 +139,6 @@ function runFfmpeg(
   })
 }
 
-async function removePartial(p: string): Promise<void> {
-  for (let i = 0; i < 8; i++) {
-    try {
-      fs.rmSync(p, { force: true })
-      return
-    } catch {
-      await new Promise((r) => setTimeout(r, 100 * (i + 1)))
-    }
-  }
-}
-
 /**
  * Generate a 960x540 proxy using encoders verified to work (try them in priority order); write to .partial.mp4 first and rename to the final file only on success.
  * Remove partial files on failure or cancellation so `proxy:get` never sees a broken file.
@@ -186,7 +165,7 @@ export function generateProxy(
       if (cancelling) throw new Error(tr('代理檔產生已取消'))
       const res = await runFfmpeg(videoPath, partial, encoder, durationSec, onProgress, deps)
       if (cancelling) {
-        await removePartial(partial)
+        await removeTempFile(partial)
         throw new Error(tr('代理檔產生已取消'))
       }
       if (res.ok) {
@@ -195,13 +174,13 @@ export function generateProxy(
           fs.renameSync(partial, outPath)
           stampMediaCache(outPath, stamp)
         } catch (err) {
-          await removePartial(partial)
+          await removeTempFile(partial)
           throw new Error(tr('無法完成代理檔：{message}', { message: (err as Error).message }))
         }
         onProgress?.(1.0)
         return outPath
       }
-      await removePartial(partial)
+      await removeTempFile(partial)
       failures.push(`${encoder}: ${res.error}`)
     }
     throw new Error(tr('代理檔產生失敗，已嘗試的編碼器皆無法使用（{failures}）', { failures: failures.join('；') }))

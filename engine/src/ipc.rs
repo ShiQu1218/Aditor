@@ -95,7 +95,7 @@ fn error_kind(e: &anyhow::Error) -> (&'static str, &'static str) {
 }
 fn error(rid: Value, e: anyhow::Error) -> Value {
     let (code, kind) = error_kind(&e);
-    let mut reply = json!({"id":rid,"type":"error","code":code,"message":e.to_string(),"exception":{"type":kind,"frames":[]}});
+    let mut reply = json!({"id":rid,"type":"error","code":code,"message":e.to_string(),"exception":{"type":kind}});
     if let Some(decode) = e.downcast_ref::<DecodeError>() {
         if !decode.stderr_tail.is_empty() {
             reply["stderr_tail"] = json!(decode.stderr_tail);
@@ -108,7 +108,7 @@ struct Output<W>(Mutex<W>);
 impl<W: Write> Output<W> {
     fn send(&self, value: &Value) -> Result<()> {
         let mut out = self.0.lock().unwrap();
-        out.write_all(&cache::json_bytes(value)?)?;
+        out.write_all(&serde_json::to_vec(value)?)?;
         out.write_all(b"\n")?;
         out.flush()?;
         Ok(())
@@ -280,7 +280,7 @@ mod tests {
                 }
                 .into(),
             );
-            let mut expected = json!({"id":"1","type":"error","code":"decode_failed","message":"ffmpeg decoding failed","exception":{"type":"DecodeError","frames":[]}});
+            let mut expected = json!({"id":"1","type":"error","code":"decode_failed","message":"ffmpeg decoding failed","exception":{"type":"DecodeError"}});
             if !tail.is_empty() {
                 expected["stderr_tail"] = json!(tail);
             }
@@ -290,7 +290,7 @@ mod tests {
             error(json!("2"), bad("Invalid arguments")),
             json!({
                 "id":"2","type":"error","code":"bad_request","message":"Invalid arguments",
-                "exception":{"type":"BadRequest","frames":[]}
+                "exception":{"type":"BadRequest"}
             })
         );
     }

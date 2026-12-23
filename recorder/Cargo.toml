@@ -2,7 +2,7 @@
 name = "aditorrec"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.95"
 description = "Aditor native recording core: WGC capture, hardware encoding, WASAPI audio, fMP4 segments, shared-memory thumbnails"
 license = "GPL-3.0-or-later"
 publish = false

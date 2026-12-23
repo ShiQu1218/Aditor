@@ -16,6 +16,13 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+/** Another process holds library.json until the returned mock is restored. */
+function lockLibraryFile() {
+  return vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+    throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+  })
+}
+
 describe('Library durability (I3)', () => {
   it('reports unchanged patches without saving, fsyncing, or scheduling progress writes', () => {
     vi.useFakeTimers()
@@ -158,27 +165,66 @@ describe('Library durability (I3)', () => {
   it('an unreadable library.json (locked) is never overwritten, even when the backup rename also fails', () => {
     const original = JSON.stringify([{ path: 'D:/a.mp4', status: 'done', favorite: true }])
     fs.writeFileSync(file, original)
-    const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
-      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
-    })
+    const read = lockLibraryFile()
     const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
       throw new Error('EBUSY')
     })
     const lib = new Library(file)
-    read.mockRestore()
-    rename.mockRestore()
     lib.add(['D:/Videos/new.mp4'])
     expect(lib.flush()).toBe(false)
+    read.mockRestore()
+    rename.mockRestore()
     expect(fs.readFileSync(file, 'utf-8')).toBe(original)
+  })
+
+  it('a lock that clears within a moment does not affect loading', () => {
+    fs.writeFileSync(file, JSON.stringify([{ path: 'D:/a.mp4', status: 'done' }]))
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+    })
+    expect(new Library(file).get('D:/a.mp4')?.status).toBe('done')
+  })
+
+  it('loads an unavailable library on its own once it is readable and keeps what was added meanwhile', () => {
+    vi.useFakeTimers()
+    fs.writeFileSync(file, JSON.stringify([
+      { path: 'D:/a.mp4', source: 'recording', addedAt: 1, status: 'done', favorite: true, progress: 1, hl: 3 },
+      { path: 'D:/b.mp4', addedAt: 2, status: 'analyzing', favorite: false, progress: 0.5, analyzingSince: 5 }
+    ]))
+    const read = lockLibraryFile()
+    const lib = new Library(file)
+    const recovered = vi.fn()
+    lib.onRecovered = recovered
+    lib.add(['D:/A.mp4', 'D:/new.mp4'])
+    vi.advanceTimersByTime(4000)
+    expect(recovered).not.toHaveBeenCalled()
+
+    read.mockRestore()
+    vi.advanceTimersByTime(2000)
+    expect(recovered).toHaveBeenCalledTimes(1)
+    for (const loaded of [lib, new Library(file)]) {
+      expect(loaded.getEntries().map((e) => [e.path, e.status])).toEqual([['D:/a.mp4', 'done'], ['D:/b.mp4', 'pending'], ['D:/new.mp4', 'pending']])
+      expect(loaded.get('D:/a.mp4')).toMatchObject({ source: 'recording', addedAt: 1, favorite: true, hl: 3 })
+    }
+    expect(lib.flush()).toBe(true)
+    vi.advanceTimersByTime(10_000)
+    expect(recovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('a save recovers the library immediately instead of waiting for the next retry', () => {
+    fs.writeFileSync(file, JSON.stringify([{ path: 'D:/a.mp4', status: 'done' }]))
+    const read = lockLibraryFile()
+    const lib = new Library(file)
+    read.mockRestore()
+    lib.add(['D:/new.mp4'])
+    expect(lib.flush()).toBe(true)
+    expect(new Library(file).getEntries()).toHaveLength(2)
   })
 
   it('saveFailure() codes a blocked save so finalization telemetry can tell it apart', () => {
     fs.writeFileSync(file, '[]')
-    const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
-      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
-    })
+    lockLibraryFile()
     const lib = new Library(file)
-    read.mockRestore()
     lib.add(['D:/Videos/new.mp4'])
     expect(lib.flush()).toBe(false)
     expect(lib.saveFailure()).toMatchObject({ code: 'LIBRARY_SAVE_BLOCKED' })
@@ -197,13 +243,13 @@ describe('Library durability (I3)', () => {
 
   it('a corrupt library.json whose backup fails is never overwritten', () => {
     fs.writeFileSync(file, '[{"path":')
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
       throw new Error('EBUSY')
     })
     const lib = new Library(file)
-    rename.mockRestore()
     expect(lib.corruptBackup).toBeNull()
     lib.add(['D:/Videos/new.mp4'])
+    rename.mockRestore()
     expect(fs.readFileSync(file, 'utf-8')).toBe('[{"path":')
   })
 

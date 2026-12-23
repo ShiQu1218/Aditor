@@ -75,7 +75,7 @@ fn run(cmd: aditor::cli::Command) -> anyhow::Result<()> {
                 .map(Path::new),
         )?;
         let mut stdout = std::io::stdout().lock();
-        stdout.write_all(&aditor::cache::json_bytes(&doc)?)?;
+        stdout.write_all(&serde_json::to_vec(&doc)?)?;
         writeln!(stdout)?;
         return Ok(());
     }

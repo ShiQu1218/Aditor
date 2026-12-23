@@ -116,19 +116,11 @@ export function obsHookDir(isPackaged: boolean): string {
 
 /** Third-party notices bundled with the installer: resources root when packaged, repo root in development. */
 export function noticesFile(isPackaged: boolean): string {
-  return bundledDocFile(isPackaged, 'THIRD_PARTY_NOTICES.md')
-}
-
-export function licenseFile(isPackaged: boolean): string {
-  return bundledDocFile(isPackaged, 'LICENSE')
-}
-
-function bundledDocFile(isPackaged: boolean, name: string): string {
   if (isPackaged) {
     const resPath = (process as unknown as { resourcesPath?: string }).resourcesPath || path.join(__dirname, '..', '..')
-    return path.join(resPath, name)
+    return path.join(resPath, 'THIRD_PARTY_NOTICES.md')
   }
-  return path.resolve(__dirname, '../../..', name)
+  return path.resolve(__dirname, '../../../THIRD_PARTY_NOTICES.md')
 }
 
 export function ffmpegExecutable(isPackaged: boolean): string {

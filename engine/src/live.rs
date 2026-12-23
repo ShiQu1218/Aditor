@@ -391,7 +391,7 @@ fn send(obj: &Value) -> Result<()> {
 fn error(code: &str, message: &str, exception: Option<&str>) -> Result<i32> {
     let mut doc = json!({"ev":"error","code":code,"message":message});
     if let Some(kind) = exception {
-        doc["exception"] = json!({"type":kind,"frames":[]});
+        doc["exception"] = json!({"type":kind});
     }
     send(&doc)?;
     Ok(1)

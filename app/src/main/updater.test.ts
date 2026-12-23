@@ -166,11 +166,38 @@ describe('createAppUpdater', () => {
     expect(r.svc.status().state).toBe('downloaded')
   })
 
-  test('does not re-check while available, downloading, or after download', async () => {
+  test('keeps checking while a version is offered: a newer one replaces it, a failed check does not hide it', async () => {
     const r = rig()
     r.emit('update-available', { version: '0.2.0' })
-    await r.svc.check()
-    expect(r.updater.checkForUpdates).not.toHaveBeenCalled()
+    r.updater.checkForUpdates.mockImplementation(async () => {
+      r.emit('error', new Error('offline'))
+      throw new Error('offline')
+    })
+    expect(await r.svc.check()).toEqual({ state: 'available', version: '0.2.0' })
+    r.updater.checkForUpdates.mockImplementation(async () => r.emit('update-available', { version: '0.3.0' }))
+    expect(await r.svc.check()).toEqual({ state: 'available', version: '0.3.0' })
+    expect(r.notifyAvailable.mock.calls).toEqual([['0.2.0'], ['0.3.0']])
+    // The download button never disappears behind a "checking" status.
+    expect(r.broadcasts.map((s) => s.state)).toEqual(['available', 'available'])
+    r.updater.checkForUpdates.mockImplementation(async () => r.emit('update-not-available'))
+    expect((await r.svc.check()).state).toBe('latest')
+  })
+
+  test('a check that fails behind a download the user just started does not interrupt it', async () => {
+    const check = deferred()
+    const r = rig({ check: () => check.promise })
+    r.emit('update-available', { version: '0.2.0' })
+    const checked = r.svc.check()
+    expect(r.svc.download()).toBe(true)
+    r.emit('error', new Error('offline'))
+    check.reject(new Error('offline'))
+    await checked
+    expect(r.svc.status().state).toBe('downloading')
+  })
+
+  test('does not re-check while downloading or after download', async () => {
+    const r = rig()
+    r.emit('update-available', { version: '0.2.0' })
     r.svc.download()
     await r.svc.check()
     expect(r.updater.checkForUpdates).not.toHaveBeenCalled()
@@ -248,19 +275,18 @@ describe('manual update install sequencing', () => {
 
     r.emit('update-downloaded', { version: '0.2.0' })
     expect(r.svc.install()).toBe(true)
-    // Cancellation and the first library flush start immediately; recording finalization/remux is the critical task.
-    expect(order).toEqual(['export:cancel', 'proxy:cancel', 'watch:stop', 'library:flush', 'recording:start'])
     await tick()
-    expect(order).toEqual(['export:cancel', 'proxy:cancel', 'watch:stop', 'library:flush', 'recording:start'])
+    // Recording finalization/remux is the critical task.
+    expect(order).toEqual(['library:flush', 'export:cancel', 'proxy:cancel', 'watch:stop', 'recording:start'])
     expect(r.updater.quitAndInstall).not.toHaveBeenCalled()
 
     finalize.resolve()
     await tick()
     expect(order).toEqual([
+      'library:flush',
       'export:cancel',
       'proxy:cancel',
       'watch:stop',
-      'library:flush',
       'recording:start',
       'recording:done',
       'library:flush',

@@ -3,6 +3,7 @@ import { EngineClient, EngineError, redactHome } from './engine'
 import path from 'path'
 import os from 'os'
 import fs from 'fs'
+import { execFileSync } from 'child_process'
 
 const FAKE_ENGINE = path.resolve(__dirname, '../../test/fake-engine.mjs')
 
@@ -181,6 +182,22 @@ describe('EngineClient', () => {
     // Verify it automatically restarted and can accept new requests
     const nextReq = client.request<{ path: string }>('probe', { path: 'b.mp4' })
     const res = await nextReq.promise
+    expect(res.path).toBe('b.mp4')
+  })
+
+  it.skipIf(process.platform !== 'win32')('does not relaunch an engine the system ended until the next request', async () => {
+    client = new EngineClient({ command: process.execPath, args: [FAKE_ENGINE] })
+    await client.start()
+    const running = (): { pid: number; stdin: { write(line: string): void } } | null => (client as unknown as { proc: never }).proc
+    const pid = running()!.pid
+    const crashed = new Promise((resolve) => client!.once('crash', resolve))
+    // DBG_TERMINATE_PROCESS, the exit code Windows gives children at sign-out.
+    execFileSync('powershell.exe', ['-NoProfile', '-Command',
+      `Add-Type -Name K -Namespace W -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool TerminateProcess(IntPtr h, uint c);'; [void][W.K]::TerminateProcess((Get-Process -Id ${pid}).Handle, 0x40010004)`])
+    await crashed
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(running()).toBeNull()
+    const res = await client.request<{ path: string }>('probe', { path: 'b.mp4' }).promise
     expect(res.path).toBe('b.mp4')
   })
 

@@ -34,7 +34,8 @@ export class AnalysisQueue extends EventEmitter {
   private engine: EngineClient
   private library: Library
   private opts: AnalysisQueueOptions
-  private queue: string[] = []
+  /** Keyed by normalized path, in processing order. */
+  private queue = new Map<string, string>()
   private current: CurrentRun | null = null
   private removing = new Set<string>()
   /** Normalized paths the user explicitly asked to reanalyze; their run bypasses the engine cache. */
@@ -57,7 +58,7 @@ export class AnalysisQueue extends EventEmitter {
     if (running && run && !run.cancelled && !run.engineFinished) {
       // Reuse engine cancellation, but retain the job and its explicit reanalysis intent.
       this.cancel(run.path)
-      this.queue.unshift(run.path)
+      this.queue = new Map([[normalizePath(run.path), run.path], ...this.queue])
       if (run.force) this.forced.add(normalizePath(run.path))
     }
     this.emit('update')
@@ -72,7 +73,7 @@ export class AnalysisQueue extends EventEmitter {
   snapshot(): QueueSnapshot {
     return {
       analyzing: this.current && !this.current.cancelled ? this.current.path : null,
-      queued: [...this.queue],
+      queued: [...this.queue.values()],
       ...(this.gameRunning ? { waitingForGame: true } : {})
     }
   }
@@ -104,8 +105,8 @@ export class AnalysisQueue extends EventEmitter {
     if (running) return
     // Upgrade an already queued plain run to forced, but only add a token when the item is actually queued.
     if (force) this.forced.add(norm)
-    if (!this.queue.some((p) => normalizePath(p) === norm)) {
-      this.queue.push(videoPath)
+    if (!this.queue.has(norm)) {
+      this.queue.set(norm, videoPath)
       this.library.update(videoPath, { status: 'pending', progress: 0 })
       this.emit('update')
       void this._processNext()
@@ -126,9 +127,7 @@ export class AnalysisQueue extends EventEmitter {
       return
     }
 
-    const idx = this.queue.findIndex((p) => normalizePath(p) === norm)
-    if (idx !== -1) {
-      this.queue.splice(idx, 1)
+    if (this.queue.delete(norm)) {
       this.forced.delete(norm)
       this.library.update(videoPath, { status: 'pending', progress: 0, analyzingSince: undefined })
       this.emit('update')
@@ -144,8 +143,10 @@ export class AnalysisQueue extends EventEmitter {
     try {
       const run = this.current
       for (const videoPath of paths) this.cancel(videoPath)
-      this.queue = this.queue.filter((p) => !norms.has(normalizePath(p)))
-      for (const norm of norms) this.forced.delete(norm)
+      for (const norm of norms) {
+        this.queue.delete(norm)
+        this.forced.delete(norm)
+      }
       if (run && norms.has(normalizePath(run.path))) {
         await Promise.race([
           run.done,
@@ -162,12 +163,12 @@ export class AnalysisQueue extends EventEmitter {
   }
 
   private async _processNext(): Promise<void> {
-    if (this.gameRunning || this.current || this.queue.length === 0) {
-      return
-    }
-
-    const videoPath = this.queue.shift()!
-    const force = this.forced.delete(normalizePath(videoPath))
+    if (this.gameRunning || this.current) return
+    const next = this.queue.entries().next()
+    if (next.done) return
+    const [norm, videoPath] = next.value
+    this.queue.delete(norm)
+    const force = this.forced.delete(norm)
     let finish!: () => void
     const done = new Promise<void>((resolve) => { finish = resolve })
     const run: CurrentRun = { path: videoPath, reqId: null, cancelled: false, engineFinished: false, force, done }

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron'
+import { watchSessionEnd } from './session-end'
 import { createAppQuitGuard } from './quit-guard'
 import { delimiter, join, resolve } from 'path'
 import { EngineClient } from './engine'
@@ -34,6 +35,7 @@ if (e2e?.appData) process.env.APPDATA = e2e.appData
 app.setPath('userData', chromiumUserDataDir())
 
 let mainWindow: BrowserWindow | null = null
+let sessionWindow: BaseWindow | null = null
 let engineClient: EngineClient | null = null
 let library: Library | null = null
 let queue: AnalysisQueue | null = null
@@ -52,9 +54,18 @@ let locale: Locale = 'zh-TW'
 let servicesReady = false
 /** Startup threw: quitting must not be blocked, or the half-initialized app would stay alive without a window. */
 let startupFailed = false
+/** The user chose to quit although saving failed. */
+let discardUnsaved = false
+let quitBlockedDialog = false
 let openRequested = !process.argv.includes('--hidden')
 /** Maximum time to wait before closing the window when the renderer does not respond to flush. */
 const CLOSE_FLUSH_TIMEOUT_MS = 1500
+
+function endSession(): void {
+  try { library?.flush() }
+  catch (error) { console.error('Failed to flush library at session end:', error) }
+  finally { app.exit(0) }
+}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -73,6 +84,15 @@ function createWindow(): void {
     }
   })
 
+  watchSessionEnd(mainWindow, {
+    onQuery: () => {
+      if (rendererAlive()) win.webContents.send('projects:flushRequest')
+    },
+    onEnd: endSession
+  })
+  // Any remaining window would keep window-all-closed from firing.
+  sessionWindow?.destroy()
+  sessionWindow = null
   applyWindowSecurity(mainWindow.webContents)
 
   // Ask the renderer to immediately save the latest project before closing (a second safeguard beyond beforeunload's sendSync).
@@ -90,9 +110,7 @@ function createWindow(): void {
       } else win.close()
     },
     timeoutMs: CLOSE_FLUSH_TIMEOUT_MS,
-    rendererAlive,
-    isQuitting: () => quitting,
-    quit: () => app.quit()
+    rendererAlive
   })
   closeGate = makeCloseGate()
   win.on('close', (e) => {
@@ -152,6 +170,31 @@ function showMainWindow(): void {
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()
+  }
+}
+
+async function askQuitWithoutSaving(): Promise<void> {
+  if (quitBlockedDialog || !mainWindow) return
+  quitBlockedDialog = true
+  try {
+    const librarySaved = !library || library.flush()
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'error',
+      title: 'Aditor',
+      message: librarySaved
+        ? tr('無法儲存專案或精華片段的變更。請確認磁碟空間與檔案權限後重試。')
+        : tr('無法儲存媒體庫，變更尚未寫入磁碟。請確認磁碟空間與檔案權限後重試。'),
+      detail: librarySaved ? undefined : library!.saveFailure().message,
+      buttons: [tr('返回 Aditor'), tr('不儲存並結束')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (response !== 1) return
+    discardUnsaved = true
+    app.quit()
+  } finally {
+    quitBlockedDialog = false
   }
 }
 
@@ -315,14 +358,18 @@ async function initEngineAndServices(): Promise<void> {
 const quitGuard = createAppQuitGuard({
   stopRecording: () => recordingService?.stop(),
   // After a failed startup, still try to save the library, but never refuse to quit.
-  flushLibrary: () => { const saved = library?.flush(); return startupFailed || saved },
+  flushLibrary: () => { const saved = library?.flush(); return startupFailed || discardUnsaved || saved },
+  flushWindow: async () => { const saved = await closeGate?.flush(); return discardUnsaved || saved !== false },
   onQuitBlocked: () => {
     quitting = false
+    // Both are no-ops when the quit was refused before anything was stopped.
     watchManager?.start()
     if (!e2e) recordingService?.start()
     showMainWindow()
-    dialog.showErrorBox('Aditor', tr('無法儲存媒體庫，變更尚未寫入磁碟。請確認磁碟空間與檔案權限後重試。'))
+    void askQuitWithoutSaving()
   },
+  hideWindow: () => mainWindow?.hide(),
+  destroyWindow: () => mainWindow?.destroy(),
   stopEngine: () => engineClient?.stop(),
   cancelExport: () => cancelExport?.(),
   cancelProxies: async () => (await import('./proxy')).cancelAllProxies(),
@@ -350,6 +397,9 @@ if (!app.requestSingleInstanceLock()) {
   initializeTelemetry(startupSettings.telemetryEnabled)
   app.on('second-instance', showMainWindow)
   app.whenReady().then(async () => {
+    // Only windows receive the session-end messages, and a --hidden launch has none until the user opens Aditor.
+    sessionWindow = new BaseWindow({ show: false })
+    watchSessionEnd(sessionWindow, { onEnd: endSession })
     try {
       await initEngineAndServices()
     } catch (error) {

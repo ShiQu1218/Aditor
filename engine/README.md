@@ -37,8 +37,8 @@ mode explicitly. Hidden `debug-valorant-feed` / `debug-benchmark` commands suppo
   each counted knock. Phase B derives adjust these expectations from the frozen
   Python oracle; continuous banner frames are still merged by the event tracker.
 - Malformed JSON/ffprobe fields and invalid arguments can have different diagnostic
-  text from the former Python parser. Live errors retain the error code/message/exception envelope but have an
-  empty traceback frames array; unexpected live work errors currently use
+  text from the former Python parser. Live errors retain the error code/message/exception envelope without
+  traceback frames; unexpected live work errors currently use
   `RuntimeError` instead of reproducing every possible Python exception class.
   CLI parser formatting for malformed arguments is not byte-identical to argparse.
 - JSON whitespace/key order and integer-versus-float spelling can differ; decoded
@@ -78,7 +78,7 @@ Paths below are relative to `engine/`; `src/` entries contain Rust unit tests.
 | `test_control_feed.py` | `tests/control_feed.rs`, `tests/phase_b_parity.rs`, `tests/phase_c_parity.rs` |
 | `test_decode.py` | `tests/decode.rs`, `tests/decode_process.rs`, `src/decode.rs` |
 | `test_derive.py` | `tests/phase_b_parity.rs` (14 captured calls), `tests/derive.rs`, `src/derive.rs` (decode reuse/LRU bound) |
-| `test_diagnostics.py` | `tests/diagnostics.rs`, `tests/ipc.rs`; traceback limitation above |
+| `test_diagnostics.py` | `tests/ipc.rs`; no traceback, see above |
 | `test_evaluate.py` | Not applicable: tests `tools/evaluate.py` metrics/time formatting/truth loading, not engine code; moved to `../tools/tests/` |
 | `test_evaluate_valorant.py` | Not applicable: tests `tools/evaluate_valorant.py::match_events`, not engine code; moved to `../tools/tests/` |
 | `test_events.py` | `tests/phase_b_parity.rs` (56 captured traces and intermediate snapshots) |

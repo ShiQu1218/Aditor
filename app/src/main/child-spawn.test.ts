@@ -93,3 +93,19 @@ describe.each(['engine', 'recorder', 'live'] as const)('%s spawn failures', (kin
     else await client.stop()
   })
 })
+
+it('blocks executable checks during session end and resumes after expiry', async () => {
+  const { holdForSessionEnd, SESSION_END_HOLD_MS } = await import('./session-end')
+  vi.useFakeTimers({ now: Date.now() - 120_000 })
+  try {
+    holdForSessionEnd()
+    for (const command of ['engine', process.execPath]) {
+      expect(() => checkExecutable(command)).toThrowError(expect.objectContaining({ code: 'SESSION_ENDING' }))
+    }
+    expect(spawn).not.toHaveBeenCalled()
+  } finally {
+    vi.advanceTimersByTime(SESSION_END_HOLD_MS)
+    vi.useRealTimers()
+  }
+  expect(() => checkExecutable(process.execPath)).not.toThrow()
+})

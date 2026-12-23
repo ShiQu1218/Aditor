@@ -73,51 +73,52 @@ export interface CloseGateOptions {
   timeoutMs: number
   /** Allow the close immediately if the renderer is destroyed/crashed. */
   rendererAlive?: () => boolean
-  /** Whether the app is quitting: deferring close cancels Electron quit, so continue quitting after flush completes. */
-  isQuitting?: () => boolean
-  quit?: () => void
 }
 
 /**
- * Handshake for the window `close` event: prevent the first close and ask the renderer to flush;
+ * Handshake that saves the renderer's edits. For the window `close` event: prevent the first close and ask the renderer to flush;
  * close after receiving an ack (`projects:flushDone`) or timing out; allow the second close triggered by the actual close.
+ * `flush` does the same handshake without closing. Requests made while one is pending share its result.
  */
 export function createCloseGate(opts: CloseGateOptions): {
   onClose: (e: { preventDefault(): void }) => void
   ack: (ok?: boolean) => void
+  /** Resolves to false when the renderer reports that saving failed. */
+  flush: () => Promise<boolean>
 } {
-  let state: 'idle' | 'waiting' | 'done' = 'idle'
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let quittingOnClose = false
+  let closing = false
+  let closeAllowed = false
+  let waiting: Array<(saved: boolean) => void> = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const alive = (): boolean => !opts.rendererAlive || opts.rendererAlive()
 
-  const finish = (): void => {
-    if (state !== 'waiting') return
-    state = 'done'
-    if (timer) clearTimeout(timer)
-    timer = null
-    const shouldQuit = quittingOnClose || Boolean(opts.isQuitting?.())
-    opts.close()
-    if (shouldQuit) opts.quit?.()
+  const settle = (saved: boolean): void => {
+    clearTimeout(timer)
+    const callbacks = waiting
+    waiting = []
+    for (const callback of callbacks) callback(saved)
+  }
+  const requestFlush = (callback: (saved: boolean) => void): void => {
+    waiting.push(callback)
+    if (waiting.length > 1) return
+    timer = setTimeout(() => settle(true), opts.timeoutMs)
+    opts.request()
   }
 
   return {
     onClose(e) {
-      if (state === 'done') return
-      if (opts.rendererAlive && !opts.rendererAlive()) return
+      if (closeAllowed || !alive()) return
       e.preventDefault()
-      if (opts.isQuitting?.()) quittingOnClose = true
-      if (state === 'waiting') return
-      state = 'waiting'
-      timer = setTimeout(finish, opts.timeoutMs)
-      opts.request()
+      if (closing) return
+      closing = true
+      requestFlush((saved) => {
+        closing = false
+        if (!saved) return
+        closeAllowed = true
+        opts.close()
+      })
     },
-    ack(ok = true) {
-      if (ok) finish()
-      else if (state === 'waiting') {
-        if (timer) clearTimeout(timer)
-        timer = null
-        state = 'idle'
-      }
-    }
+    ack: (ok = true) => settle(ok),
+    flush: () => alive() ? new Promise((resolve) => requestFlush(resolve)) : Promise.resolve(true)
   }
 }

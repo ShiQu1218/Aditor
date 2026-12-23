@@ -34,7 +34,7 @@ impl Rect {
     }
 }
 
-/// Small-image specification supplied by Python from the profile; aditorrec does not parse profiles.
+/// Small-image specification supplied by the app from the profile; aditorrec does not parse profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FramesSpec {
     pub banner: [u32; 4],
@@ -46,7 +46,7 @@ pub struct FramesSpec {
 }
 
 /// Fixed small-image output dimensions. banner/spec use the reference-resolution dimensions
-/// so Python receives the same images as offline analysis (scale to 1920×1080, then crop).
+/// so the live engine receives the same images as offline analysis (scale to 1920×1080, then crop).
 pub const THUMB_W: u32 = 640;
 pub const THUMB_H: u32 = 360;
 /// Small-image sample rate (matching offline analysis `decode.FPS`).

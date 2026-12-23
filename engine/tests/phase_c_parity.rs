@@ -88,7 +88,7 @@ fn matches_cli_and_api_with_and_without_timeline_match_python() {
         );
         let got: Value = serde_json::from_slice(&out.stdout).unwrap();
         parity::close(&got, &doc);
-        let mut expected = aditor::cache::json_bytes(&doc).unwrap();
+        let mut expected = serde_json::to_vec(&doc).unwrap();
         expected.push(b'\n');
         assert_eq!(out.stdout, expected);
     }

@@ -1,7 +1,7 @@
 import { ipcMain, dialog, BrowserWindow, app, shell, safeStorage } from 'electron'
 import fs from 'fs'
 import path from 'path'
-import { isImportableVideo, Library, normalizePath, SUPPORTED_EXTS, type LibraryEntry } from './library'
+import { isImportableVideo, isSkippedFolder, Library, normalizePath, SUPPORTED_EXTS, type LibraryEntry } from './library'
 import { proxyPath } from './proxy'
 import { AnalysisQueue } from './queue'
 import { EngineClient } from './engine'
@@ -51,20 +51,33 @@ function removeMediaCaches(entry: LibraryEntry): void {
   }
 }
 
-export function findVideosInDir(dir: string): string[] {
-  const results: string[] = []
-  try {
-    const list = fs.readdirSync(dir, { withFileTypes: true })
-    for (const item of list) {
-      const full = path.join(dir, item.name)
-      if (item.isDirectory()) {
-        results.push(...findVideosInDir(full))
-      } else if (item.isFile() && isImportableVideo(full)) {
-        results.push(full)
+/** Folders read at the same time: more would keep other file work waiting for Node's few I/O threads. */
+const SCAN_CONCURRENCY = 4
+
+/** Videos anywhere below a folder, sorted by path, and how many folders could not be read. */
+export async function findVideosInDir(root: string): Promise<{ videos: string[]; unreadable: number }> {
+  const videos: string[] = []
+  const folders = [root]
+  let unreadable = 0
+  while (folders.length > 0) {
+    await Promise.all(folders.splice(-SCAN_CONCURRENCY).map(async (dir) => {
+      let items: fs.Dirent[]
+      try {
+        items = await fs.promises.readdir(dir, { withFileTypes: true })
+      } catch (error) {
+        console.warn('[Library] Cannot read folder:', dir, error)
+        unreadable++
+        return
       }
-    }
-  } catch {}
-  return results
+      for (const item of items) {
+        const full = path.join(dir, item.name)
+        if (item.isDirectory()) {
+          if (!isSkippedFolder(item.name)) folders.push(full)
+        } else if (item.isFile() && isImportableVideo(full)) videos.push(full)
+      }
+    }))
+  }
+  return { videos: videos.sort(), unreadable }
 }
 
 export function registerIpcHandlers(
@@ -101,6 +114,7 @@ export function registerIpcHandlers(
   queue.on('update', () => {
     broadcastUpdated()
   })
+  library.onRecovered = broadcastUpdated
 
   ipcMain.handle('queue:getState', () => queue.payload())
 
@@ -110,15 +124,15 @@ export function registerIpcHandlers(
     return library.getEntries()
   })
 
-  ipcMain.handle('library:add', (_, paths: string[]) => {
+  const importVideos = (paths: string[]): LibraryEntry[] => {
     const added = library.add(paths)
     requireLibrarySaved()
-    for (const entry of added) {
-      queue.enqueue(entry.path)
-    }
+    for (const entry of added) queue.enqueue(entry.path)
     broadcastUpdated()
     return added
-  })
+  }
+
+  ipcMain.handle('library:add', (_, paths: string[]) => importVideos(paths))
 
   ipcMain.handle('library:remove', async (_, videoPath: string, options?: unknown) => {
     const entry = library.get(videoPath)
@@ -205,16 +219,7 @@ export function registerIpcHandlers(
       properties: ['openFile', 'multiSelections'],
       filters: [{ name: dialogText().videoFilter, extensions: [...SUPPORTED_EXTS].map((e) => e.slice(1)) }]
     })
-    if (!res.canceled && res.filePaths.length > 0) {
-      const added = library.add(res.filePaths)
-      requireLibrarySaved()
-      for (const entry of added) {
-        queue.enqueue(entry.path)
-      }
-      broadcastUpdated()
-      return added
-    }
-    return []
+    return res.canceled || res.filePaths.length === 0 ? [] : importVideos(res.filePaths)
   })
 
   ipcMain.handle('library:selectFolder', async (event) => {
@@ -223,20 +228,9 @@ export function registerIpcHandlers(
       title: dialogText().selectFolderTitle,
       properties: ['openDirectory']
     })
-    if (!res.canceled && res.filePaths.length > 0) {
-      const folder = res.filePaths[0]
-      const videos = findVideosInDir(folder)
-      if (videos.length > 0) {
-        const added = library.add(videos)
-        requireLibrarySaved()
-        for (const entry of added) {
-          queue.enqueue(entry.path)
-        }
-        broadcastUpdated()
-        return added
-      }
-    }
-    return []
+    if (res.canceled || res.filePaths.length === 0) return { added: [], unreadable: 0 }
+    const { videos, unreadable } = await findVideosInDir(res.filePaths[0])
+    return { added: videos.length > 0 ? importVideos(videos) : [], unreadable }
   })
 
   // Paths may come from untrusted project files: accept only regular files with local absolute paths and video extensions (reject UNC/device paths without touching the network).
@@ -259,7 +253,14 @@ export function registerIpcHandlers(
       if (entry.hl !== undefined) return entry.hl
       if (hlGuard.isNegative(key)) return null
       const startedRev = hlGuard.rev(key)
-      const doc = loadCacheWithEdits(videoPath, cacheDir(), cacheBeside()) as CacheDoc | null
+      let doc: CacheDoc | null
+      try {
+        doc = loadCacheWithEdits(videoPath, cacheDir(), cacheBeside()) as CacheDoc | null
+      } catch (error) {
+        console.error('[Library] Failed to read the cache for the highlight count:', error)
+        hlGuard.markFailed(key)
+        return null
+      }
       const params = settings?.get().autoclip ?? DEFAULT_SETTINGS.autoclip
       const count = await computeHlCount((cmd, args) => engine.request<unknown>(cmd, args).promise, doc, params)
       if (count === null) {

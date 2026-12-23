@@ -210,7 +210,9 @@ export function LibraryScreen({ onSelectVideo, onOpenSettings }: LibraryScreenPr
   }, [toast])
 
   const handleImportFolder = useCallback(() => {
-    void window.api?.library?.selectFolder?.().catch((error: unknown) => toast({ message: String(error) }))
+    void window.api?.library?.selectFolder?.().then(({ unreadable }: { unreadable: number }) => {
+      if (unreadable > 0) toast({ message: t.importFolderUnreadable.replace('{n}', String(unreadable)) })
+    }).catch((error: unknown) => toast({ message: String(error) }))
   }, [toast])
 
   const handleOpen = useCallback(

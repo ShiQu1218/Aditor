@@ -458,6 +458,28 @@ describe('clips backup across cancelled re-analysis (F2)', () => {
     expect(lib.get(V1)?.error).toContain('無法備份編輯內容')
   })
 
+  it('stops before analysis when the existing cache is locked instead of treating it as missing', async () => {
+    seedDone()
+    const fake = cancellableEngine()
+    const request = vi.spyOn(fake, 'request')
+    const read = fs.readFileSync
+    const locked = vi.spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof read>) => {
+      if (args[0] === cache()) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      return read(...args)
+    }) as typeof read)
+    try {
+      const q = new AnalysisQueue(fake, lib, { profileDir: '/p', cacheDir: dir })
+      q.enqueue(V1)
+      await tick()
+      expect(request).not.toHaveBeenCalled()
+      expect(lib.get(V1)?.status).toBe('error')
+      expect(() => loadCacheWithEdits(V1, dir)).toThrow('EBUSY')
+    } finally {
+      locked.mockRestore()
+    }
+    expect((loadCacheWithEdits(V1, dir) as CacheDoc).clips.map((c) => c.id)).toContain('a1')
+  })
+
   it('keeps pending edits when copying their backup to a new cache location fails', () => {
     const besideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aditor-ra-backup-'))
     const videoPath = path.join(besideDir, 'switch.mp4')
@@ -589,7 +611,7 @@ describe('clips backup across cancelled re-analysis (F2)', () => {
     afterEach(() => {
       vi.restoreAllMocks()
       // Beside files live next to the shared V1 path, outside the per-test dir.
-      for (const f of [besideFile(), clipsBackupPath(besideFile()), `${besideFile()}.tmp`]) fs.rmSync(f, { force: true })
+      for (const f of [besideFile(), clipsBackupPath(besideFile()), `${besideFile()}.app.tmp`]) fs.rmSync(f, { force: true })
     })
 
     it('restores its accepted AI clips into the new location when the source copy is newer', async () => {

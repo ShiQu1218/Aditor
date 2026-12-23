@@ -11,7 +11,13 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: test
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -30,8 +36,6 @@ jobs:
           cache-dependency-path: app/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -49,18 +53,6 @@ jobs:
         run: |
           ./scripts/fetch-ffmpeg.ps1
           Add-Content $env:GITHUB_PATH "$pwd/build/ffmpeg/bin"
-
-      - name: Check Rust engine
-        shell: pwsh
-        env:
-          CARGO_BUILD_JOBS: 4
-        run: |
-          cargo fmt --manifest-path engine/Cargo.toml --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --manifest-path engine/Cargo.toml --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path engine/Cargo.toml -- --test-threads=4
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install dependencies
         shell: pwsh

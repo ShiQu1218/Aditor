@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow runs these checks before it builds the installer.
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -67,6 +69,13 @@ jobs:
           ./scripts/build.ps1 -EngineOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content $env:GITHUB_PATH "$pwd/build/ffmpeg/bin"
+
+      - name: Lint Rust recorder
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: 4
+          ADITORREC_FFMPEG_DIR: ${{ github.workspace }}/build/ffmpeg
+        run: cargo clippy --manifest-path recorder/Cargo.toml --all-targets -- -D warnings
 
       # Same fast tier developers run before committing.
       - name: Fast test tier

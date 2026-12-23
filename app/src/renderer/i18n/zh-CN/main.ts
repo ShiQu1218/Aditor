@@ -22,6 +22,7 @@ export const i18n: Messages['i18n'] = {
   },
   library: {
     title: '视频库',
+    importFolderUnreadable: '有 {n} 个文件夹无法读取，其中的视频没有导入。',
     corruptNotice: '视频库文件已损坏，已备份为 {path}，并创建新的视频库。',
     importFiles: '导入视频',
     importFolder: '导入文件夹',

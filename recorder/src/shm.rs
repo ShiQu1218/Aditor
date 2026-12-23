@@ -1,4 +1,4 @@
-//! Shared-memory ring buffer (task B4), read by the Python live engine (spec §3.3).
+//! Shared-memory ring buffer (task B4), read by the live engine (spec §3.3).
 //!
 //! Named file mapping `Local\aditorrec-<sessionId>`; all integers are little-endian.
 //!

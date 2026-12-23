@@ -23,10 +23,7 @@ function diagnostic(overrides: Partial<ChildDiagnostic> = {}): ChildDiagnostic {
     component: 'rust-engine',
     code: 'internal',
     message: 'Cannot read C:\\Users\\Alice\\private.mp4',
-    exception: {
-      type: 'TypeError',
-      frames: [{ filename: 'aditor/ipc.py', function: '_run', lineno: 150 }, { filename: 'C:/private.py', lineno: 1 }]
-    },
+    exception: { type: 'TypeError' },
     ...overrides
   }
 }
@@ -327,10 +324,10 @@ describe('child diagnostics', () => {
     }
   )
 
-  it('accepts the Rust exception envelope with empty frames as a native event', async () => {
+  it('reports the engine exception type as a native event', async () => {
     const { initializeTelemetry, reportChildDiagnostic } = await import('./telemetry')
     initializeTelemetry(true)
-    expect(reportChildDiagnostic(diagnostic({ exception: { type: 'RuntimeError', frames: [] } }))).toBe('test-event')
+    expect(reportChildDiagnostic(diagnostic({ exception: { type: 'RuntimeError' } }))).toBe('test-event')
     expect(fake.captureEvent.mock.calls[0][0]).toMatchObject({
       platform: 'native', exception: { values: [{ type: 'rust-engine:internal:RuntimeError' }] }
     })
@@ -350,7 +347,6 @@ describe('child diagnostics', () => {
     const event = fake.captureEvent.mock.calls[0][0]
     expect(event.platform).toBe('native')
     expect(event.exception.values[0].type).toBe('rust-engine:internal:TypeError')
-    expect(event.exception.values[0].stacktrace.frames).toEqual([{ filename: 'aditor/ipc.py', function: '_run', lineno: 150, in_app: true }])
     expect(JSON.stringify(event)).not.toContain('Alice')
   })
 
@@ -365,13 +361,9 @@ describe('child diagnostics', () => {
 
     expect(reportChildDiagnostic(diagnostic({
       message: 'Memory exhausted',
-      exception: { type: 'MemoryError', frames: [{ filename: 'aditor/ipc.py', function: '_run', lineno: 150 }] }
+      exception: { type: 'MemoryError' }
     }))).toBe('test-event')
-    expect(reportChildDiagnostic(diagnostic({
-      message: 'Cannot read C:\\Users\\Alice\\private.mp4',
-      exception: { type: 'TypeError', frames: [{ filename: 'aditor/other.py', function: 'other', lineno: 20 }] }
-    }))).toBe('test-event')
-    expect(fake.captureEvent).toHaveBeenCalledTimes(3)
+    expect(fake.captureEvent).toHaveBeenCalledTimes(2)
   })
 
   it('gives one fingerprint and one title to the same fault whatever its counters, stage or language say', async () => {
@@ -427,14 +419,14 @@ describe('child diagnostics', () => {
     const message = 'ffmpeg decoding failed; stderr: Cannot open C:\\Users\\Alice\\private.mp4'
     expect(stableDiagnostic(message)).toEqual(stableDiagnostic('ffmpeg decoding failed'))
     expect(reportChildDiagnostic(diagnostic({ code: 'decode_failed', message,
-      exception: { type: 'DecodeError', frames: [] } }))).toBe('test-event')
+      exception: { type: 'DecodeError' } }))).toBe('test-event')
     const event = fake.captureEvent.mock.calls[0][0]
     expect(event.fingerprint).toEqual(['rust-engine', 'decode_failed', 'ffmpeg decoding failed', 'DecodeError'])
     expect(event.exception.values[0].value).toBe('ffmpeg decoding failed')
     expect(event.extra.detail).toContain('; stderr: Cannot open ')
     expect(event.extra.detail).not.toContain('Alice')
     expect(reportChildDiagnostic(diagnostic({ code: 'decode_failed', message: 'ffmpeg decoding failed',
-      exception: { type: 'DecodeError', frames: [] } }))).toBeUndefined()
+      exception: { type: 'DecodeError' } }))).toBeUndefined()
   })
 
   it('removes counters and stderr from unknown messages but keeps the exit code', async () => {
@@ -515,18 +507,18 @@ describe('child diagnostics', () => {
     for (let index = 0; index < MAX_CHILD_DIAGNOSTICS_PER_WINDOW; index += 1) {
       expect(reportChildDiagnostic(diagnostic({
         message: `distinct failure ${index}`,
-        exception: { type: `Error${index}`, frames: [{ filename: 'aditor/ipc.py', function: '_run', lineno: index + 1 }] }
+        exception: { type: `Error${index}` }
       }))).toBe('test-event')
     }
     expect(fake.captureEvent).toHaveBeenCalledTimes(MAX_CHILD_DIAGNOSTICS_PER_WINDOW)
     expect(reportChildDiagnostic(diagnostic({
-      message: 'over budget', exception: { type: 'OverBudget', frames: [{ filename: 'aditor/ipc.py', function: '_run', lineno: 999 }] }
+      message: 'over budget', exception: { type: 'OverBudget' }
     }))).toBeUndefined()
     expect(fake.captureEvent).toHaveBeenCalledTimes(MAX_CHILD_DIAGNOSTICS_PER_WINDOW)
 
     vi.setSystemTime(Date.now() + CHILD_DIAGNOSTIC_RATE_WINDOW_MS)
     expect(reportChildDiagnostic(diagnostic({
-      message: 'after budget window', exception: { type: 'AfterWindow', frames: [{ filename: 'aditor/ipc.py', function: '_run', lineno: 1000 }] }
+      message: 'after budget window', exception: { type: 'AfterWindow' }
     }))).toBe('test-event')
     expect(fake.captureEvent).toHaveBeenCalledTimes(MAX_CHILD_DIAGNOSTICS_PER_WINDOW + 1)
   })
@@ -545,4 +537,17 @@ describe('child diagnostics', () => {
     expect(reportChildDiagnostic(diagnostic({ message: 'another failure' }))).toBeUndefined()
     expect(fake.captureEvent).toHaveBeenCalledTimes(1)
   })
+})
+
+it('suppresses child diagnostics during session end and resumes after expiry', async () => {
+  vi.useFakeTimers({ now: Date.now() - 120_000 })
+  const { initializeTelemetry, reportChildDiagnostic } = await import('./telemetry')
+  const { holdForSessionEnd, SESSION_END_HOLD_MS } = await import('./session-end')
+  initializeTelemetry(true)
+  holdForSessionEnd()
+  try {
+    expect(reportChildDiagnostic(diagnostic())).toBeUndefined()
+    expect(fake.captureEvent).not.toHaveBeenCalled()
+  } finally { vi.advanceTimersByTime(SESSION_END_HOLD_MS) }
+  expect(reportChildDiagnostic(diagnostic())).toBe('test-event')
 })

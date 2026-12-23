@@ -107,7 +107,6 @@ fn ready_probe_and_errors_are_isolated() {
         assert_eq!(v["code"], "bad_request");
         assert_eq!(v["message"], message);
         assert_eq!(v["exception"]["type"], "BadRequest");
-        assert!(v["exception"]["frames"].is_array());
     }
     s.raw("{");
     assert_eq!(s.next()["code"], "bad_request");

@@ -21,6 +21,7 @@ const i18n = {
   },
   library: {
     title: '影片庫',
+    importFolderUnreadable: '有 {n} 個資料夾無法讀取，其中的影片沒有匯入。',
     corruptNotice: '影片庫檔案已損毀，已備份為 {path}，並建立新的影片庫。',
     importFiles: '匯入影片',
     importFolder: '匯入資料夾',

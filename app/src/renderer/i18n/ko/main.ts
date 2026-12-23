@@ -23,6 +23,7 @@ export const i18n: Messages['i18n'] = {
   },
   library: {
     title: '라이브러리',
+    importFolderUnreadable: '읽을 수 없는 폴더가 있습니다({n}개). 그 안의 동영상은 가져오지 않았습니다.',
     corruptNotice: '라이브러리 파일이 손상되어 {path}(으)로 백업하고 새 라이브러리를 만들었습니다.',
     importFiles: '영상 가져오기',
     importFolder: '폴더 가져오기',

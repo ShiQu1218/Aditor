@@ -35,7 +35,7 @@ describe('writeJson', () => {
     missing.mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
     missing.mockClear()
     await expect(writeJson(file, {})).rejects.toMatchObject({ code: 'EPERM' })
-    expect(missing).toHaveBeenCalledTimes(6)
+    expect(missing).toHaveBeenCalledTimes(7)
   })
 })
 
@@ -154,7 +154,7 @@ describe('recording index and safety boundaries', () => {
     const spy = vi.spyOn(fs.promises, 'unlink').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY', syscall: 'unlink' }))
     try {
       await expect(publishRecordingPart(part, output)).rejects.toMatchObject({ code: 'EBUSY' })
-      expect(spy).toHaveBeenCalledTimes(6)
+      expect(spy).toHaveBeenCalledTimes(7)
       expect(fs.existsSync(part)).toBe(true)
     } finally { spy.mockRestore() }
   })

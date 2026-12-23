@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { generateProxy, proxyPath, cancelAllProxies, cleanStaleProxyPartials, orderEncoders } from './proxy'
+import { generateProxy, proxyPath, cancelAllProxies, cleanStaleProxyPartials } from './proxy'
 import { codecsDir, proxyDir } from '../shared/paths'
 import { mediaCacheIsCurrent } from './media-cache'
 
@@ -56,11 +56,6 @@ describe('generateProxy encoder selection (C2)', () => {
     process.env.FAKE_OK_ENCODERS = ''
     await expect(generateProxy('D:/v/a.mp4', undefined, undefined, { detect: async () => ['h264_nvenc'], ffmpeg })).rejects.toThrow(/h264_nvenc/)
     expect(fs.readdirSync(proxyDir())).toEqual([])
-  })
-
-  it('orderEncoders keeps only available ones in priority order', () => {
-    expect(orderEncoders(['libopenh264', 'h264_qsv', 'libx264'])).toEqual(['h264_qsv', 'libopenh264'])
-    expect(orderEncoders([])).toEqual([])
   })
 })
 

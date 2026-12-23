@@ -173,67 +173,43 @@ describe('createCloseGate', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  test('a deferred close while quitting cancels Electron quit and must retrigger it after saving (or timeout); regular close/minimize-to-tray does not trigger quit', () => {
-    let quitting = false
-    let closeToTray = true
-    let hidden = false
-    let closed = false
-    let appExited = false
+  test('flush saves without closing and reports a failure; the window stays closable afterwards', async () => {
     const request = vi.fn()
-    let gate: ReturnType<typeof createCloseGate>
-    const shouldHide = () => !quitting && closeToTray
-    const makeGate = (): ReturnType<typeof createCloseGate> => createCloseGate({
-      request,
-      close: () => {
-        if (shouldHide()) {
-          hidden = true
-          gate = makeGate()
-        } else {
-          const e = ev()
-          gate.onClose(e)
-          if (!e.preventDefault.mock.calls.length) closed = true
-        }
-      },
-      timeoutMs: 1500,
-      isQuitting: () => quitting,
-      quit: () => {
-        const e = ev()
-        gate.onClose(e)
-        if (!e.preventDefault.mock.calls.length) appExited = true
-      }
-    })
-    gate = makeGate()
-
-    // 1. Regular close (closeToTray=true, quitting=false): save, then minimize to tray without calling quit.
-    const hideClose = ev()
-    gate.onClose(hideClose)
-    expect(hideClose.preventDefault).toHaveBeenCalled()
+    const close = vi.fn()
+    const gate = createCloseGate({ request, close, timeoutMs: 1500 })
+    const failed = gate.flush()
+    gate.ack(false)
+    expect(await failed).toBe(false)
+    const saved = gate.flush()
     gate.ack(true)
-    expect(hidden).toBe(true)
-    expect(closed).toBe(false)
-    expect(appExited).toBe(false)
-    expect(request).toHaveBeenCalledTimes(1)
-
-    // 2. When the window is in the tray and the user selects Quit (quitting=true): prevent the first close to save, then close and continue quitting after ack.
-    quitting = true
-    const quitClose = ev()
-    gate.onClose(quitClose)
-    expect(quitClose.preventDefault).toHaveBeenCalled()
-    expect(request).toHaveBeenCalledTimes(2)
-    expect(appExited).toBe(false)
-    gate.ack(true)
-    expect(closed).toBe(true)
-    expect(appExited).toBe(true)
-
-    // 3. With closeToTray=false, if the renderer times out during quit, close anyway and continue quitting.
-    closed = false
-    appExited = false
-    closeToTray = false
-    gate = makeGate()
-    gate.onClose(ev())
+    expect(await saved).toBe(true)
+    const unanswered = gate.flush()
     vi.advanceTimersByTime(1500)
-    expect(closed).toBe(true)
-    expect(appExited).toBe(true)
+    expect(await unanswered).toBe(true)
+    expect(close).not.toHaveBeenCalled()
+    const e = ev()
+    gate.onClose(e)
+    expect(e.preventDefault).toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(4)
+  })
+
+  test('a close and a flush at the same time share one request', async () => {
+    const request = vi.fn()
+    const close = vi.fn()
+    const gate = createCloseGate({ request, close, timeoutMs: 1500 })
+    gate.onClose(ev())
+    const saved = gate.flush()
+    gate.ack(true)
+    expect(await saved).toBe(true)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  test('flush does not wait for a renderer that is gone', async () => {
+    const request = vi.fn()
+    const gate = createCloseGate({ request, close: vi.fn(), timeoutMs: 1500, rendererAlive: () => false })
+    expect(await gate.flush()).toBe(true)
+    expect(request).not.toHaveBeenCalled()
   })
 })
 

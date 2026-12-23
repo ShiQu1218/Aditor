@@ -19,7 +19,7 @@ describe('EngineClient with real Rust engine', () => {
     await expect(client.request('derive', { events: [], spectating: [], profile_dir: 'missing-real-test-profile' }).promise)
       .rejects.toMatchObject({ code: 'profile_error' })
     expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({
-      component: 'rust-engine', code: 'profile_error', exception: { type: 'ProfileError', frames: [] }
+      component: 'rust-engine', code: 'profile_error', exception: { type: 'ProfileError' }
     }))
   })
 
