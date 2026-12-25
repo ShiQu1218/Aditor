@@ -49,13 +49,13 @@ export const ffmpeg = [process.env.ADITOR_FFMPEG,
   path.resolve(__dirname, '../../../../build/ffmpeg/bin', 'ffmpeg' + exe), 'ffmpeg']
   .find((bin) => bin && spawnSync(bin, ['-version'], { windowsHide: true }).status === 0)
 
-export function createSegments(root: string): string {
+export function createSegments(root: string, seconds = 4): string {
   const dir = path.join(root, 'segments')
   fs.mkdirSync(dir)
   const source = path.join(root, 'source.mp4')
   const result = spawnSync(ffmpeg!, ['-v', 'error', '-y',
-    '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10:duration=4',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+    '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10:duration=' + seconds,
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=' + seconds,
     '-c:v', 'mpeg4', '-g', '20', '-bf', '0', '-c:a', 'aac',
     '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', source],
     { windowsHide: true, encoding: 'utf8' })

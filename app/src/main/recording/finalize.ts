@@ -7,6 +7,7 @@ import { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
 import type { LiveMatch, PostRecordAnalysis, RecordingMode } from '../../shared/recording'
 import type { RecordingDeps } from './index'
+import type { MatchAppender } from './match-append'
 import { isTrusted, writeLiveCache, type LiveFile } from './live-cache'
 import { finalizeObsSession } from './obs-finalize'
 import { tr } from '../../shared/locale'
@@ -142,6 +143,8 @@ async function snapshot(dir: string, fallback: PostRecordAnalysis): Promise<Sess
 
 export const MATCH_PRE_PAD_SEC = 5
 export const MATCH_POST_PAD_SEC = 5
+/** Match ends are dated back once confirmed. Staying this far behind an open match keeps footage after its end out of the running copy. */
+const APPEND_LAG_SEC = 30
 
 /** Keep complete segments covering five seconds before and after a match; select only recorded segments intersecting the range. */
 export function selectMatchEntries(entries: readonly IndexEntry[], start: number, end: number): IndexEntry[] {
@@ -167,6 +170,7 @@ interface MatchCutOptions {
   failed?: Set<number>
   onCut?: (outputPath: string) => void
   onError?: (error: unknown) => void
+  append?: MatchAppender
 }
 
 function cutError(index: number, error: unknown, options: MatchCutOptions): void {
@@ -283,7 +287,7 @@ async function dropStaleCut(dir: string, marker: MatchMarker, outputPath: string
 }
 
 async function remuxMatch(dir: string, deps: RecordingDeps, config: SessionSnapshot, marker: MatchMarker,
-  index: number, match: { start: number; end: number }, entries: IndexEntry[]
+  index: number, match: { start: number; end: number }, entries: IndexEntry[], append?: MatchAppender
 ): Promise<MatchCut> {
   const outputDir = path.dirname(path.dirname(dir))
   const { output, part } = await reserveOutput(outputDir, outputBase(config.startedAt + entries[0].pts * 1000, config.game), config.startedAt + entries[0].pts * 1000)
@@ -295,7 +299,7 @@ async function remuxMatch(dir: string, deps: RecordingDeps, config: SessionSnaps
       const stat = await fs.promises.lstat(file)
       if (!stat.isFile() || stat.isSymbolicLink()) throw recordingError('MATCH_SEGMENT_INVALID', tr('逐局剪檔缺少有效片段：{file}', { file }))
     }
-    await remux(deps.ffmpegPath, segmentPaths(dir, entries), part, config)
+    if (!await append?.finish(index, entries, part)) await remux(deps.ffmpegPath, segmentPaths(dir, entries), part, config)
     if (fs.existsSync(output)) throw recordingError('OUTPUT_EXISTS', tr('輸出影片已存在：{output}', { output }))
     const cut: MatchCut = { index, ...match, firstSeq: entries[0].seq, lastSeq: entries.at(-1)!.seq,
       outputPath: output, analysisQueued: false, liveCached: false, liveTrusted: false }
@@ -319,7 +323,7 @@ function segmentPath(dir: string, seq: number): string {
   return path.join(dir, `seg_${String(seq).padStart(6, '0')}.m4s`)
 }
 
-function segmentPaths(dir: string, entries: readonly IndexEntry[]): string[] {
+export function segmentPaths(dir: string, entries: readonly IndexEntry[]): string[] {
   return [path.join(dir, 'init.mp4'), ...entries.map((entry) => segmentPath(dir, entry.seq))]
 }
 
@@ -466,7 +470,10 @@ export async function cutMatches(dir: string, deps: RecordingDeps, options: Matc
     if (marker.cuts.some((cut) => cut.index === index) || marker.skipped?.includes(index) ||
         (!finishing && options.failed?.has(index))) continue
     const end = match.end
-    if (end === null || (!finishing && !entries.some((entry) => entry.pts >= end + MATCH_POST_PAD_SEC))) continue
+    if (end === null || (!finishing && !entries.some((entry) => entry.pts >= end + MATCH_POST_PAD_SEC))) {
+      if (last) await options.append?.advance(index, selectMatchEntries(retainedEntries, match.start, end ?? last.pts - APPEND_LAG_SEC), config)
+      continue
+    }
     const { present: range, missing } = await presentEntries(dir, selectMatchEntries(retainedEntries, match.start, end))
     if (!range.length) {
       if (finishing && missing > 0) {
@@ -479,7 +486,7 @@ export async function cutMatches(dir: string, deps: RecordingDeps, options: Matc
       continue
     }
     try {
-      const cut = await remuxMatch(dir, deps, config, marker, index, { start: match.start, end }, range)
+      const cut = await remuxMatch(dir, deps, config, marker, index, { start: match.start, end }, range, options.append)
       reportMissing(deps, missing, cut.outputPath)
       await completeCut(dir, deps, config, marker, cut, range, finishing, trusted)
       outputs.push(cut.outputPath)
@@ -527,12 +534,20 @@ export function addRecorded(deps: RecordingDeps, paths: string[], game?: GameId)
 }
 
 /** MP4 tags the engine reads back for offline analysis; the game tag lets it skip sampling-based game detection. */
-export function gameMetadataArgs(config: { gameAspect?: string | null; game?: GameId }): string[] {
+export function gameMetadataArgs(config: { gameAspect?: string | null; game?: GameId }, layout = '+faststart'): string[] {
   const tags = [
     ...(config.gameAspect ? [`aditor_game_aspect=${config.gameAspect}`] : []),
     ...(config.game ? [`aditor_game=${config.game}`] : [])
   ]
-  return [...tags.flatMap((tag) => ['-metadata', tag]), '-movflags', tags.length ? '+faststart+use_metadata_tags' : '+faststart']
+  return [...tags.flatMap((tag) => ['-metadata', tag]), '-movflags', tags.length ? `${layout}+use_metadata_tags` : layout]
+}
+
+export async function* segmentChunks(files: string[]): AsyncGenerator<Buffer> {
+  for (const file of files) {
+    const stat = await fs.promises.lstat(file)
+    if (!stat.isFile() || stat.isSymbolicLink()) throw recordingError('SEGMENT_NOT_FILE', tr('錄影段落不是一般檔案：{file}', { file }))
+    for await (const chunk of fs.createReadStream(file)) yield chunk as Buffer
+  }
 }
 
 async function remux(ffmpeg: string, files: string[], output: string, config: SessionSnapshot): Promise<void> {
@@ -548,14 +563,7 @@ async function remux(ffmpeg: string, files: string[], output: string, config: Se
     proc.once('close', (code) => code === 0 ? resolve() : reject(
       new Error(tr('錄影串接失敗（{code}）：{stderr}', { code, stderr: stderr.toString('utf8') }))))
   })
-  async function* chunks(): AsyncGenerator<Buffer> {
-    for (const file of files) {
-      const stat = await fs.promises.lstat(file)
-      if (!stat.isFile() || stat.isSymbolicLink()) throw recordingError('SEGMENT_NOT_FILE', tr('錄影段落不是一般檔案：{file}', { file }))
-      for await (const chunk of fs.createReadStream(file)) yield chunk as Buffer
-    }
-  }
-  try { await Promise.all([pipeline(Readable.from(chunks()), proc.stdin), exited]) }
+  try { await Promise.all([pipeline(Readable.from(segmentChunks(files)), proc.stdin), exited]) }
   catch (error) {
     proc.kill()
     await exited.catch(() => {})
@@ -569,7 +577,7 @@ async function remux(ffmpeg: string, files: string[], output: string, config: Se
 export const LIVE_COMPLETE_FILE = 'live-complete.json'
 
 /** Persist finalized.json before library/analysis side effects so recovery does not generate the video twice. */
-export async function finalizeSession(dir: string, deps: RecordingDeps): Promise<string[]> {
+export async function finalizeSession(dir: string, deps: RecordingDeps, append?: MatchAppender): Promise<string[]> {
   dir = await validateSessionDir(dir)
   // A removal that stopped partway: the outputs were already published, and leftovers may no longer be finalizable.
   // Existence alone decides: a torn sentinel must not turn into a recovery failure.
@@ -609,7 +617,9 @@ export async function finalizeSession(dir: string, deps: RecordingDeps): Promise
     // An interrupted live write may leave an older, non-empty match list. Preserve all available footage instead.
     if (!unindexed && config.mode === 'match' && recording?.livePending !== true && !fs.existsSync(path.join(dir, 'live.json.tmp'))) {
       const live = await readOptional<LiveFile>(path.join(dir, 'live.json'))
-      const outputs = await cutMatches(dir, deps, { finishing: true })
+      const outputs = await cutMatches(dir, deps, { finishing: true, append })
+      // Nothing else can use the copy, and its open file would block removing the work directory.
+      await append?.discard()
       const matches = await readOptional<MatchMarker>(path.join(dir, 'matches.json'))
       const detected = liveMatches(live)
       if (detected.length) {
@@ -626,6 +636,7 @@ export async function finalizeSession(dir: string, deps: RecordingDeps): Promise
       }
     }
     // Incomplete detection falls through to the available segments below.
+    await append?.discard()
     const { present, missing } = await presentEntries(dir, entries)
     if (!present.length) throw recordingError('SEGMENTS_ALL_MISSING', tr('錄影段落檔案全部遺失，無法輸出影片，已保留工作'))
     // Drop a part left by an attempt that crashed before its marker was written.

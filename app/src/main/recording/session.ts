@@ -16,6 +16,7 @@ import { diskFreeBytes, diskLevel } from './disk'
 import { probeStorageKind } from './storage-location'
 import { readGameAspect } from './game-aspect'
 import { MATCH_POST_PAD_SEC, cutMatches, finalizeSession, removeFinishedSessionDir, validateSessionDir, writeJson } from './finalize'
+import { MatchAppender } from './match-append'
 import { recoverSessions, sessionRoots } from './recovery'
 import { LiveSession } from './live-session'
 import { ObsClient } from './obs-client'
@@ -81,6 +82,7 @@ interface ActiveSession {
   cutPending: boolean
   cutting: boolean
   failedCuts: Set<number>
+  append: MatchAppender
   backend: RecordingBackend
   capture: 'wgc' | 'dda' | 'hook'
   obs: ObsRecording | null
@@ -552,7 +554,7 @@ export class RecordingSessionService implements RecordingService {
       const client = new AditorrecClient(this.deps.recorderCommand, this.deps.onDiagnostic)
       const live = this.createLive(id, dir, gameAspect, game)
       session = { pid, game, id, dir, outputDir, client, ending: false, warned: false, writes: Promise.resolve(), sequences: new Set(), live,
-        mode: settings.mode, cuts: Promise.resolve(), cutPending: false, cutting: false, failedCuts: new Set(), backend: settings.backend, capture, obs: null, obsWork: Promise.resolve(), captured: false,
+        mode: settings.mode, cuts: Promise.resolve(), cutPending: false, cutting: false, failedCuts: new Set(), append: new MatchAppender(dir, this.deps.ffmpegPath, (message) => this.log(message)), backend: settings.backend, capture, obs: null, obsWork: Promise.resolve(), captured: false,
         ...(clientReachable && gameClient ? { gameClient } : {}) }
       if (clientReachable && gameClient) {
         gameClient.on('event', (ev: PresenceEvent) => {
@@ -717,7 +719,7 @@ export class RecordingSessionService implements RecordingService {
         await session.live.flush()
         await session.live.prune()
         await cutMatches(session.dir, this.deps, {
-          failed: session.failedCuts, onCut: (outputPath) => this.finalized([outputPath]), onError
+          failed: session.failedCuts, append: session.append, onCut: (outputPath) => this.finalized([outputPath]), onError
         })
       }
     })().catch(onError).finally(() => { session.cutting = false })
@@ -970,7 +972,7 @@ export class RecordingSessionService implements RecordingService {
         }
         await session.obs.close()
       }
-      const paths = await finalizeSession(session.dir, this.deps)
+      const paths = await finalizeSession(session.dir, this.deps, session.append)
       this.active = null
       this.idle()
       this.events.emit('live', { sessionId: session.id, finalized: [...paths] } satisfies LiveUpdate)
@@ -979,6 +981,7 @@ export class RecordingSessionService implements RecordingService {
     } catch (error) {
       // Disconnect OBS and stop recordings started by this app even if event writing or clipping fails.
       this.reportFailure('finalize_failed', error)
+      await session.append.discard()
       try { await session.obs?.stop(); await session.obs?.close() }
       catch { this.notice('warning', tr('OBS 收尾連線未完成，請在 OBS 確認錄影狀態')) }
       this.active = null
