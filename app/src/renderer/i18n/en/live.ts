@@ -22,6 +22,7 @@ export const liveI18n: Messages['liveI18n'] = {
   matchRange: 'Match {n}: {start}–{end}',
   matchOngoing: 'In progress',
   released: 'Footage older than 30 minutes has been cleared from memory. You can watch it in Studio after finalizing.',
+  lobbyReleased: 'One-file-per-match mode keeps only matches. Lobby footage has been cleared and cannot be replayed.',
   events: 'Live events',
   noEvents: 'No events yet. Knockdowns and eliminations will appear here as they are detected.',
   eventItem: '{type} · {time}',

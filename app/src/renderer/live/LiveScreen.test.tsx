@@ -137,7 +137,7 @@ describe('RecordingPanel live match view', () => {
 })
 
 describe('LiveScreen', () => {
-  test.each([[20, 9.9], [80, 90], [10, 9.9], [90, 90], [9.95, 9.95], [100, 99.9]])('dragging to %s resolves a pruned gap to %s and keeps buffering', async (target, expected) => {
+  test.each([[20, 8], [80, 90], [10, 8], [90, 90], [9.95, 9.95], [100, 99.9]])('dragging to %s resolves a pruned gap to %s and keeps buffering', async (target, expected) => {
     const segments = [...segs(5), ...segs(5).map(s => ({ ...s, seq: s.seq + 45, pts: s.pts + 90 }))]
     const r = rig(RECORDING, { ...LIVE, segments })
     screen()
@@ -160,7 +160,7 @@ describe('LiveScreen', () => {
     if (expected < 10) {
       expect(r.api.readSegment).toHaveBeenCalledWith(ID, 5)
       act(() => video.dispatchEvent(new Event('timeupdate')))
-      expect(slider.getAttribute('aria-valuenow')).toBe('10')
+      expect(slider.getAttribute('aria-valuenow')).toBe(String(Math.round(expected)))
       media.sb!.buffered = { length: 1, start: () => 8, end: () => 10 }
       act(() => media.sb!.dispatchEvent(new Event('updateend')))
     }
@@ -182,10 +182,51 @@ describe('LiveScreen', () => {
     click(byLabel(document.body, '已消滅 · 0:12')!)
     expect(timeText()).toMatch(/^0:09/)
     r.push({ sessionId: ID, segments: LIVE.segments.filter(s => s.pts < 8 || s.pts >= 12) })
-    expect(timeText()).toMatch(/^0:08/)
+    expect(timeText()).toMatch(/^0:06/)
     media.sb!.buffered = { length: 1, start: () => 6, end: () => 8 }
     act(() => media.sb!.dispatchEvent(new Event('updateend')))
-    expect(video.currentTime).toBe(7.9)
+    expect(video.currentTime).toBe(6)
+  })
+
+  test.each([['on waiting', false], ['when pruning follows the stall', true]])('playback stalled at released footage continues at the next segment (%s)', async (_, pruneLater) => {
+    const kept = [...segs(3), ...segs(3).map(s => ({ ...s, seq: s.seq + 7, pts: s.pts + 14 }))]
+    const r = rig(RECORDING, { ...LIVE, segments: pruneLater ? segs(10) : kept })
+    screen()
+    await settle()
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'readyState', { configurable: true, value: 2 })
+    Object.defineProperty(video, 'paused', { configurable: true, value: false })
+    media.sb!.buffered = { length: 1, start: () => 0, end: () => 20 }
+    act(() => video.dispatchEvent(new Event('loadedmetadata')))
+    const stallAt = (t: number): void => { act(() => { video.currentTime = t; video.dispatchEvent(new Event('waiting')) }) }
+    for (const [key, value] of [['paused', true], ['readyState', 3]] as const) {
+      const previous = video[key]
+      Object.defineProperty(video, key, { configurable: true, value })
+      stallAt(5.96) // Paused, or still playing buffered footage: stay put.
+      if (!pruneLater) expect(video.currentTime).toBe(5.96)
+      Object.defineProperty(video, key, { configurable: true, value: previous })
+    }
+    stallAt(1.96) // The next segment is contiguous: ordinary buffering.
+    expect(video.currentTime).toBe(1.96)
+    stallAt(5.96) // Chromium stops just short of the buffered end.
+    if (pruneLater) {
+      expect(video.currentTime).toBe(5.96)
+      r.push({ sessionId: ID, segments: kept })
+    }
+    expect(video.currentTime).toBe(14)
+  })
+
+  test('playback stalled on aged-out footage continues inside the retention window', async () => {
+    rig(RECORDING, { ...LIVE, segments: Array.from({ length: 1000 }, (_, i) => ({ seq: i + 1, pts: i * 2, dur: 2 })) })
+    screen()
+    await settle()
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'readyState', { configurable: true, value: 2 })
+    Object.defineProperty(video, 'paused', { configurable: true, value: false })
+    media.sb!.buffered = { length: 1, start: () => 0, end: () => 2000 }
+    act(() => video.dispatchEvent(new Event('loadedmetadata')))
+    act(() => { video.currentTime = 100; video.dispatchEvent(new Event('waiting')) })
+    expect(video.currentTime).toBe(202)
   })
 
   test('opening near a short newest segment skips the preceding gap', async () => {
@@ -374,6 +415,15 @@ describe('LiveScreen', () => {
     expect(slider.getAttribute('aria-valuenow')).toBe('100')
     pointer('pointerup', 0)
     expect(timeText()).toMatch(/^1:40/)
+    // Two minutes in, nothing has aged out of the 30-minute window: the lobby was pruned.
+    expect(document.querySelector('.live-released-note')!.textContent).toBe(t.lobbyReleased)
+  })
+
+  test('footage older than 30 minutes is explained as aged out', async () => {
+    rig(RECORDING, { ...LIVE, segments: [{ seq: 1, pts: 0, dur: 2000 }] })
+    screen()
+    await settle()
+    expect(document.querySelector('.live-released-note')!.textContent).toBe(t.released)
   })
 
   test('A timeline without width does not seek', async () => {

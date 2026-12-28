@@ -23,6 +23,7 @@ export const liveI18n: Messages['liveI18n'] = {
   matchRange: '第 {n} 局：{start}–{end}',
   matchOngoing: '进行中',
   released: '超过 30 分钟的内容已释放，收尾后可在工作室观看',
+  lobbyReleased: '一局一个文件模式只保留对局，大厅画面已清除，无法回放',
   events: '实时事件',
   noEvents: '暂无事件；检测到击倒或击杀会实时出现。',
   eventItem: '{type} · {time}',
