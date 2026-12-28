@@ -9,6 +9,8 @@ interface LiveTimelineProps {
   current: number
   end: number
   retainStart: number
+  /** Why the range before `retainStart` cannot be played. */
+  releasedLabel: string
   events: LiveEvent[]
   matches: LiveMatch[]
   onSeek: (t: number) => void
@@ -19,7 +21,7 @@ interface LiveTimelineProps {
  * Recording timeline: match segments, event markers (reusing event shapes and color tokens), released ranges, and playhead.
  * The whole timeline is one slider: Left/Right move by 5 seconds, Home goes to the retained range start, and End jumps live; click or drag to seek.
  */
-export function LiveTimeline({ current, end, retainStart, events, matches, onSeek, onJumpLive }: LiveTimelineProps): JSX.Element {
+export function LiveTimeline({ current, end, retainStart, releasedLabel, events, matches, onSeek, onJumpLive }: LiveTimelineProps): JSX.Element {
   const [drag, setDrag] = useState<{ pointerId: number; fraction: number } | null>(null)
   /** Fraction of the full timeline width under the pointer; null when the timeline has no width to seek in. */
   const fractionFromPointer = (e: React.PointerEvent<HTMLDivElement>): number | null => {
@@ -78,7 +80,7 @@ export function LiveTimeline({ current, end, retainStart, events, matches, onSee
       onPointerCancel={(e) => { if (drag?.pointerId === e.pointerId) setDrag(null) }}
       onLostPointerCapture={() => setDrag(null)}
     >
-      {retainStart > 0 && <div className="live-released" style={{ width: `${pct(retainStart, end)}%` }} title={t.released} />}
+      {retainStart > 0 && <div className="live-released" style={{ width: `${pct(retainStart, end)}%` }} title={releasedLabel} />}
       {matches.map((m, i) => {
         const stop = m.end ?? end
         const label = fill(t.matchRange, { n: i + 1, start: formatTime(m.start), end: m.end === null ? t.matchOngoing : formatTime(m.end) })

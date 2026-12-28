@@ -998,6 +998,7 @@ const liveI18n = {
   matchRange: '第 {n} 局：{start}–{end}',
   matchOngoing: '進行中',
   released: '超過 30 分鐘的內容已釋放，收尾後可在工作室觀看',
+  lobbyReleased: '一局一個檔模式只保留對局，大廳畫面已清除，無法回放',
   events: '即時事件',
   noEvents: '尚無事件；偵測到擊倒或消滅會即時出現。',
   eventItem: '{type} · {time}',

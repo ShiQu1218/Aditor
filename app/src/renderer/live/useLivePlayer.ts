@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LiveSegment } from '../../shared/recording'
-import { covers, LIVE_EDGE_OFFSET, LiveBuffer, type SourceBufferLike } from './liveBuffer'
+import { covers, LIVE_EDGE_OFFSET, LiveBuffer, RETAIN_SEC, type SourceBufferLike } from './liveBuffer'
 
 export type PlayerError = { kind: 'unsupported'; mime: string } | { kind: 'load'; message: string } | null
 
@@ -22,6 +22,11 @@ interface PlayerInput {
   /** Playable range (the start of the retained range through the end of the recording). */
   bounds: () => { start: number; end: number }
 }
+
+/** Chromium stalls a few frames short of the buffered end (5.96 of 6.0 observed), so look this far past the playhead. */
+const GAP_LOOKAHEAD_SEC = 0.5
+/** Land one segment inside the retention window so its advancing edge does not release the playhead again. */
+const RETAIN_MARGIN_SEC = 2
 
 /**
  * MediaSource playback: create SourceBuffer and LiveBuffer on sourceopen; on open, seek near the live edge and autoplay.
@@ -51,13 +56,37 @@ export function useLivePlayer({ sessionId, mime, segments, bounds }: PlayerInput
       const to = Math.min(end, segment.pts + segment.dur)
       if (to <= from) continue
       if (from <= target && target < to) return target
-      // Segment ends are exclusive; land just inside the preceding segment when it is closer.
-      const candidate = target < from ? from : Math.max(from, to - 0.1)
-      const delta = Math.abs(candidate - target)
-      if (delta < distance) { nearest = candidate; distance = delta }
+      // Land at the start of the closer segment: a preceding segment's last frame would skip forward again at once.
+      const delta = Math.abs((target < from ? from : to) - target)
+      if (delta < distance) { nearest = from; distance = delta }
     }
     return nearest
   }, [])
+
+  const seek = useCallback((t: number): void => {
+    const target = seekTarget(t)
+    const video = videoRef.current
+    setCurrent(target)
+    if (!video) return
+    startRef.current = target
+    applySeekRef.current?.()
+    bufferRef.current?.revalidate()
+  }, [seekTarget])
+
+  /** The media element cannot leave released footage (pruned lobby, aged out) by itself: continue at retained footage. */
+  const skipReleased = useCallback((): void => {
+    const video = videoRef.current
+    // HAVE_FUTURE_DATA or better means buffered footage is still playing.
+    if (!video || video.paused || video.readyState >= 3 || startRef.current !== null) return
+    const t = video.currentTime
+    // Aged-out segments stay listed after their buffer is removed, for example under a long pause.
+    const aged = boundsRef.current().end - RETAIN_SEC
+    if (t < aged) { seek(aged + RETAIN_MARGIN_SEC); return }
+    const ahead = t + GAP_LOOKAHEAD_SEC
+    if (segmentsRef.current.some(s => s.pts <= ahead && ahead < s.pts + s.dur)) return
+    const next = segmentsRef.current.find(s => s.pts > t)
+    if (next) seek(next.pts)
+  }, [seek])
 
   useEffect(() => {
     const video = videoRef.current
@@ -123,13 +152,17 @@ export function useLivePlayer({ sessionId, mime, segments, bounds }: PlayerInput
       setCurrent(startRef.current ?? video.currentTime)
       bufferRef.current?.revalidate()
     }
+    const onWaiting = (): void => {
+      onSeek()
+      skipReleased()
+    }
     const onPlay = (): void => setPlaying(true)
     const onPause = (): void => setPlaying(false)
     ms.addEventListener('sourceopen', onOpen, { once: true })
     video.addEventListener('loadedmetadata', onMeta)
     video.addEventListener('timeupdate', onTime)
     video.addEventListener('seeking', onSeek)
-    video.addEventListener('waiting', onSeek)
+    video.addEventListener('waiting', onWaiting)
     video.addEventListener('play', onPlay)
     video.addEventListener('pause', onPause)
     video.src = url
@@ -138,7 +171,7 @@ export function useLivePlayer({ sessionId, mime, segments, bounds }: PlayerInput
       video.removeEventListener('loadedmetadata', onMeta)
       video.removeEventListener('timeupdate', onTime)
       video.removeEventListener('seeking', onSeek)
-      video.removeEventListener('waiting', onSeek)
+      video.removeEventListener('waiting', onWaiting)
       video.removeEventListener('play', onPlay)
       video.removeEventListener('pause', onPause)
       buffer?.dispose()
@@ -150,17 +183,7 @@ export function useLivePlayer({ sessionId, mime, segments, bounds }: PlayerInput
       // load() pauses without a pause event, and the listener is gone; the next source starts paused.
       setPlaying(false)
     }
-  }, [sessionId, mime, seekTarget])
-
-  const seek = useCallback((t: number): void => {
-    const target = seekTarget(t)
-    const video = videoRef.current
-    setCurrent(target)
-    if (!video) return
-    startRef.current = target
-    applySeekRef.current?.()
-    bufferRef.current?.revalidate()
-  }, [seekTarget])
+  }, [sessionId, mime, seekTarget, skipReleased])
 
   const togglePlay = useCallback((): void => {
     const video = videoRef.current
@@ -191,7 +214,9 @@ export function useLivePlayer({ sessionId, mime, segments, bounds }: PlayerInput
       }
     }
     bufferRef.current?.setSegments(segments)
-  }, [segments, seekTarget])
+    // Pruning can open a gap after playback already stalled, and `waiting` does not fire again.
+    skipReleased()
+  }, [segments, seekTarget, skipReleased])
 
   const addSegment = useCallback((segment: LiveSegment): void => { bufferRef.current?.addSegment(segment) }, [])
 

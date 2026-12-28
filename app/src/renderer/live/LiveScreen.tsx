@@ -41,7 +41,10 @@ export function LiveScreen({ onBack, onOpenVideo, onOpenLibrary }: LiveScreenPro
   const state = live.state
   const obs = status.backend === 'obs'
   const end = state ? liveEnd(state) : 0
-  const retainStart = Math.max(state?.segments[0]?.pts ?? 0, end - RETAIN_SEC)
+  const firstPts = state?.segments[0]?.pts ?? 0
+  const retainStart = Math.max(firstPts, end - RETAIN_SEC)
+  // A first segment later than the 30-minute window means match mode pruned the lobby, not that footage aged out.
+  const releasedLabel = firstPts > end - RETAIN_SEC ? t.lobbyReleased : t.released
   const boundsRef = useRef({ start: retainStart, end })
   boundsRef.current = { start: retainStart, end }
   const bounds = useCallback(() => boundsRef.current, [])
@@ -154,9 +157,9 @@ export function LiveScreen({ onBack, onOpenVideo, onOpenLibrary }: LiveScreenPro
               </div>
               <span className="live-keys">{t.keys}</span>
             </div>
-            <LiveTimeline current={current} end={end} retainStart={retainStart} events={events}
+            <LiveTimeline current={current} end={end} retainStart={retainStart} releasedLabel={releasedLabel} events={events}
               matches={state?.matches ?? []} onSeek={seek} onJumpLive={jumpLive} />
-            {retainStart > 0 && <p className="live-released-note">{t.released}</p>}
+            {retainStart > 0 && <p className="live-released-note">{releasedLabel}</p>}
           </>
         )}
       </div>

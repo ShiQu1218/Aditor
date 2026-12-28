@@ -23,6 +23,7 @@ export const liveI18n: Messages['liveI18n'] = {
   matchRange: '{n}번째 매치: {start}–{end}',
   matchOngoing: '진행 중',
   released: '30분이 지난 부분은 정리되었으며, 마무리한 뒤 스튜디오에서 볼 수 있습니다',
+  lobbyReleased: '매치별 파일 모드는 매치만 보관합니다. 로비 영상은 삭제되어 다시 볼 수 없습니다',
   events: '실시간 이벤트',
   noEvents: '아직 이벤트가 없습니다. 녹다운이나 처치가 감지되면 실시간으로 나타납니다.',
   eventItem: '{type} · {time}',

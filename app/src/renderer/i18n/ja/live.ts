@@ -23,6 +23,7 @@ export const liveI18n: Messages['liveI18n'] = {
   matchRange: '第 {n} 試合：{start}–{end}',
   matchOngoing: '進行中',
   released: '30 分を超えた部分はメモリから解放されました。終了処理後に Studio で視聴できます',
+  lobbyReleased: '「試合ごとに 1 ファイル」モードでは試合のみを保持します。ロビーの映像は削除されたため再生できません',
   events: 'リアルタイムイベント',
   noEvents: 'イベントはまだありません。ノックダウンや撃破を検出すると、すぐに表示されます。',
   eventItem: '{type} · {time}',
