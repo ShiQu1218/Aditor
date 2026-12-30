@@ -3,6 +3,13 @@ import fs from 'fs'
 import path from 'path'
 import { noticesFile } from './paths'
 
+describe('portable build', () => {
+  it('extracts each launch into its own folder', () => {
+    const yml = fs.readFileSync(path.resolve(__dirname, '../../electron-builder.yml'), 'utf-8')
+    expect(yml).toMatch(/^portable:\r?\n(?: .*\r?\n)*?  unpackDirName: true\r?$/m)
+  })
+})
+
 describe('license files ship with the installer (I11)', () => {
   const yml = fs.readFileSync(path.resolve(__dirname, '../../electron-builder.yml'), 'utf-8')
   it('electron-builder copies LICENSE and THIRD_PARTY_NOTICES.md into resources', () => {

@@ -2,6 +2,8 @@ import { app, BaseWindow, BrowserWindow, dialog, ipcMain, safeStorage } from 'el
 import { watchSessionEnd } from './session-end'
 import { createAppQuitGuard } from './quit-guard'
 import { delimiter, join, resolve } from 'path'
+import { createRequire } from 'module'
+import { removeStaleExtractions } from './portable'
 import { EngineClient } from './engine'
 import { Library } from './library'
 import { AnalysisQueue } from './queue'
@@ -302,7 +304,9 @@ async function initEngineAndServices(): Promise<void> {
     const enabled = settingsStore!.get().recording.launchAtLogin
     if (!app.isPackaged || enabled === launchAtLogin) return
     try {
-      app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'] })
+      // A portable build runs from a temporary extraction that is removed on exit; register the launcher instead.
+      const portable = process.env.PORTABLE_EXECUTABLE_FILE
+      app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'], ...(portable && { path: portable }) })
       launchAtLogin = enabled
     } catch (error) {
       notify('error', tr('無法更新開機啟動設定：{error}', { error: String(error) }))
@@ -414,6 +418,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     servicesReady = true
     if (openRequested) showMainWindow()
+    if (app.isPackaged) void removeStaleExtractions(process.execPath, createRequire(__filename)('original-fs'))
     if (e2e && process.env.ADITOR_SENTRY_VERIFY === '1') {
       const { verifyTelemetry } = await import('./telemetry-verification')
       const { writeFileSync } = await import('fs')
