@@ -64,6 +64,8 @@ publish:
 # Filenames must not contain spaces: GitHub replaces spaces with "." in uploaded filenames, which no longer matches latest.yml.
 portable:
   artifactName: ${productName}-${version}-Portable.${ext}
+  # A shared extraction folder lets a second launch delete the running app's files; true = a new folder per launch.
+  unpackDirName: true
 nsis:
   artifactName: ${productName}-Setup-${version}.${ext}
   oneClick: false
