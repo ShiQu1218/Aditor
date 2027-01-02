@@ -808,6 +808,11 @@ pub(super) fn run(
             Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {}
         }
+        // An unchanged desktop is acquired only once, so leave it pending until the consumer can take it.
+        if !consumer.ready() {
+            thread::sleep(poll);
+            continue;
+        }
         if Instant::now() >= next_check {
             next_check = Instant::now() + WINDOW_CHECK;
             tracker.check_window();

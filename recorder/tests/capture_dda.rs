@@ -553,6 +553,43 @@ fn dda_keeps_recording_and_emits_events_when_another_process_takes_foreground() 
 }
 
 #[test]
+#[ignore = "Requires a physical display that supports Desktop Duplication"]
+fn dda_takes_no_frame_until_the_consumer_is_ready() {
+    struct Gated(Arc<AtomicBool>, Sender<bool>);
+    impl FrameConsumer for Gated {
+        fn ready(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        fn on_frame(&mut self, _: &CapturedFrame<'_>) {
+            let _ = self.1.send(self.ready());
+        }
+    }
+    let _lock = HARDWARE.lock().unwrap_or_else(|error| error.into_inner());
+    let _window = TestWindow::new();
+    let gpu = dda::gpu_for_pid(std::process::id()).unwrap();
+    let ready = Arc::new(AtomicBool::new(false));
+    let (frames, received) = mpsc::channel();
+    let (notices, _notices) = mpsc::channel();
+    let _capture = Capture::start_with(
+        CaptureMethod::Dda,
+        &gpu,
+        CaptureOptions {
+            capture_cursor: false,
+            pid: std::process::id(),
+            max_fps: 60,
+            origin_ticks: 0,
+            sdr_size: None,
+        },
+        Box::new(Gated(ready.clone(), frames)),
+        notices,
+    )
+    .unwrap();
+    assert!(received.recv_timeout(Duration::from_millis(500)).is_err());
+    ready.store(true, Ordering::Release);
+    assert!(received.recv_timeout(Duration::from_secs(2)).unwrap());
+}
+
+#[test]
 fn dda_reports_missing_window() {
     let _lock = HARDWARE.lock().unwrap_or_else(|error| error.into_inner());
     let error = dda::gpu_for_pid(u32::MAX).err().unwrap();

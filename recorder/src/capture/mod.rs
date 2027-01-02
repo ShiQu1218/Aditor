@@ -57,6 +57,10 @@ pub struct CapturedFrame<'a> {
 
 /// Called on the capture thread; **must not block** (only copy on the GPU and enqueue).
 pub trait FrameConsumer: Send {
+    /// DDA and WGC take no frame before this is true: an unchanging image is handed out only once.
+    fn ready(&self) -> bool {
+        true
+    }
     fn on_frame(&mut self, frame: &CapturedFrame<'_>);
 }
 
@@ -553,8 +557,16 @@ impl ActiveCapture {
             }
             Ok(())
         }))?);
-        active.session.StartCapture()?;
         Ok(active)
+    }
+
+    fn start(self) -> Result<Self> {
+        // The stall clock starts here, not at creation: the consumer may have taken seconds to get ready.
+        self.signals
+            .last_frame
+            .store(crate::clock::now_ticks() as u64, Ordering::Release);
+        self.session.StartCapture()?;
+        Ok(self)
     }
 
     fn announce(&self, notices: &Sender<CaptureNotice>) {
@@ -770,14 +782,22 @@ fn run(
         monitor_black: None,
         notices: notices.clone(),
     }));
-    let mut active = Some(
-        ActiveCapture::new(hwnd, false, false, &opts, &shared)
-            .map_err(|error| wgc_start_error(error, window_matches(hwnd, opts.pid)))?,
-    );
-    if let Some(capture) = &active {
-        capture.announce(&notices);
-    }
+    let pid = opts.pid;
+    let start_error = |error| wgc_start_error(error, window_matches(hwnd, pid));
+    let capture = ActiveCapture::new(hwnd, false, false, &opts, &shared).map_err(start_error)?;
+    capture.announce(&notices);
     let _ = ready.send(Ok(()));
+    while !shared
+        .lock()
+        .map_err(|_| anyhow::anyhow!("capture_failed: Capture state is poisoned"))?
+        .consumer
+        .ready()
+    {
+        if !wait_for_check(&stopped, Instant::now() + Duration::from_millis(5)) {
+            return Ok(());
+        }
+    }
+    let mut active = Some(capture.start().map_err(start_error)?);
     let mut next_check = Instant::now() + Duration::from_secs(1);
     loop {
         if !wait_for_check(&stopped, next_check) {
@@ -818,7 +838,9 @@ fn run(
                 let monitor = capture.monitor || black || minimized;
                 let minimized_fallback = capture.minimized_fallback || (!capture.monitor && !black && minimized);
                 drop(active.take());
-                match ActiveCapture::new(hwnd, monitor, minimized_fallback, &opts, &shared) {
+                match ActiveCapture::new(hwnd, monitor, minimized_fallback, &opts, &shared)
+                    .and_then(ActiveCapture::start)
+                {
                     Ok(capture) => {
                         capture.announce(&notices);
                         active = Some(capture);
@@ -840,7 +862,9 @@ fn run(
             // Stop the old monitor capture before creating the new item; on failure `active` stays
             // None, so the old desktop can never keep being recorded.
             drop(active.take());
-            match ActiveCapture::new(hwnd, true, minimized_fallback, &opts, &shared) {
+            match ActiveCapture::new(hwnd, true, minimized_fallback, &opts, &shared)
+                .and_then(ActiveCapture::start)
+            {
                 Ok(capture) => {
                     capture.announce(&notices);
                     active = Some(capture);
@@ -853,7 +877,9 @@ fn run(
         }
         if active.is_none() {
             if let Ok(hwnd) = find_window(opts.pid) {
-                match ActiveCapture::new(hwnd, false, false, &opts, &shared) {
+                match ActiveCapture::new(hwnd, false, false, &opts, &shared)
+                    .and_then(ActiveCapture::start)
+                {
                     Ok(capture) => {
                         capture.announce(&notices);
                         active = Some(capture);

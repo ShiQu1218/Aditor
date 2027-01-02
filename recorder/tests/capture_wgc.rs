@@ -10,14 +10,14 @@ mod gpu;
 #[path = "../src/types.rs"]
 mod types;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use capture::small::{SmallFrameExtractor, SmallFrames};
-use capture::{Capture, CaptureNotice, CaptureOptions, CapturedFrame, FrameConsumer};
+use capture::{Capture, CaptureMethod, CaptureNotice, CaptureOptions, CapturedFrame, FrameConsumer};
 use clock::TICKS_PER_SEC;
 use gpu::Gpu;
 use types::{FramesSpec, THUMB_H, THUMB_W};
@@ -482,6 +482,42 @@ fn gpu_small_frames_preserve_roi_colors_cadence_and_previous_pts() {
         }
         assert_eq!(received, 8, "Unexpected readback count at {width}×{height}");
     }
+}
+
+#[test]
+fn wgc_takes_no_frame_until_the_consumer_is_ready() {
+    struct Gated(Arc<AtomicBool>, Sender<bool>);
+    impl FrameConsumer for Gated {
+        fn ready(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        fn on_frame(&mut self, _: &CapturedFrame<'_>) {
+            let _ = self.1.send(self.ready());
+        }
+    }
+    let _lock = HARDWARE.lock().unwrap_or_else(|error| error.into_inner());
+    let _window = TestWindow::new(640, 360);
+    let gpu = Gpu::create().unwrap();
+    let ready = Arc::new(AtomicBool::new(false));
+    let (frames, received) = mpsc::channel();
+    let (notices, _notices) = mpsc::channel();
+    let _capture = Capture::start_with(
+        CaptureMethod::Wgc,
+        &gpu,
+        CaptureOptions {
+            capture_cursor: false,
+            pid: std::process::id(),
+            max_fps: 60,
+            origin_ticks: 0,
+            sdr_size: None,
+        },
+        Box::new(Gated(ready.clone(), frames)),
+        notices,
+    )
+    .unwrap();
+    assert!(received.recv_timeout(Duration::from_millis(500)).is_err());
+    ready.store(true, Ordering::Release);
+    assert!(received.recv_timeout(Duration::from_secs(2)).unwrap());
 }
 
 #[test]
