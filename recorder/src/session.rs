@@ -464,6 +464,9 @@ struct Consumer {
     counts: Arc<Counts>,
 }
 impl FrameConsumer for Consumer {
+    fn ready(&self) -> bool {
+        self.pipeline.get().is_some()
+    }
     fn on_frame(&mut self, frame: &CapturedFrame<'_>) {
         CALLBACK_PRIORITY.with(|set| {
             if !set.replace(true) {
@@ -724,9 +727,17 @@ impl Session {
         let _ = pipeline.set(session.writer.clone());
         drop(pipeline);
         let origin = first.recv_timeout(Duration::from_secs(5)).map_err(|e| {
+            // Capture starts only now, so a capture thread that failed here has its own error and code.
+            let reason = std::iter::from_fn(|| {
+                session.notices.recv_timeout(Duration::from_millis(100)).ok()
+            })
+            .find_map(|notice| match notice {
+                CaptureNotice::Failed { message } => Some(message),
+                _ => None,
+            });
             failure(
                 ErrorCode::CaptureFailed,
-                anyhow::anyhow!("Timed out waiting for the first frame: {e}"),
+                reason.unwrap_or_else(|| format!("Timed out waiting for the first frame: {e}")),
             )
         })?;
         session.capture_origin = origin;
